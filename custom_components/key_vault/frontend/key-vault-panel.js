@@ -1,4 +1,4 @@
-// Key Vault Panel v0.1.6
+// Key Vault Panel v0.1.7
 // Cifratura nel browser: codice utente -> PBKDF2 -> chiave privata RSA
 // cifrata; ogni credenziale ha una chiave AES propria, cifrata per il
 // proprietario e per chi riceve la condivisione. HA conserva solo cifrato.
@@ -112,6 +112,7 @@ class KeyVaultPanel extends HTMLElement {
     this._showSecretUntil = 0; this._lockTimer = null;
     this._setupDraft = null; this._pendingKey = null; this._adminUsers = null;
     this._recoveryWrapped = null; this._recoveryMode = "key";
+    this._settingsOpen = false;
     this._recoveryEscrowSecret = ""; this._recoveryToken =
       new URLSearchParams(location.search).get("recovery") || "";
   }
@@ -159,7 +160,7 @@ class KeyVaultPanel extends HTMLElement {
   }
   _lock() {
     this._privateKey = null; this._items = []; this._detail = null;
-    this._view = "unlock"; this._render();
+    this._view = "unlock"; this._settingsOpen = false; this._render();
   }
   _say(text) {
     this._toast = text; this._render();
@@ -587,7 +588,7 @@ class KeyVaultPanel extends HTMLElement {
       lo stesso.</p>` : `<p class="muted">⚠ Recupero via
       email non attivo per te: un amministratore deve associare la tua
       entità email nelle opzioni di Key Vault.</p>`}
-      ${this._adminHtml()}</div>`;
+      ${this._settingsOpen ? this._adminHtml() : ""}</div>`;
     else if (this._view === "recover") body = `
       <div class="center"><div class="big">✉️</div>
       <h2>Recupera l'accesso</h2>
@@ -615,10 +616,14 @@ class KeyVaultPanel extends HTMLElement {
     root.innerHTML = `<style>${KeyVaultPanel._css()}</style>
       <div class="wrap">
         <header><ha-menu-button></ha-menu-button>
-          <div class="logo">🔑</div>
+          <div class="logo"><svg viewBox="0 0 100 100" aria-hidden="true"><defs><linearGradient id="kv-grad" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#0091c9"/><stop offset="1" stop-color="#673ab7"/></linearGradient></defs><path d="M34 16 a18 18 0 1 0 0.1 0" fill="none" stroke="url(#kv-grad)" stroke-width="9.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M47 47 L79 79" fill="none" stroke="url(#kv-grad)" stroke-width="9.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M62 62 V77" fill="none" stroke="#f5b301" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M74 74 V87" fill="none" stroke="#f5b301" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
           <div><b>Key Vault</b><small>Solo le tue credenziali, cifrate</small></div>
+          <div class="header-actions">
+          ${(this._privateKey || (this._view === "unlock" && this._hass?.user?.is_admin)) ? `<button class="btn small ghost gear ${this._settingsOpen ? "on" : ""}"
+            data-act="toggle-settings" aria-label="Impostazioni" title="Impostazioni">⚙️</button>` : ""}
           ${this._privateKey ? `<button class="btn small ghost"
             data-act="lock">🔒 Blocca</button>` : ""}
+          </div>
         </header>
         ${this._error ? `<div class="error">${esc(this._error)}</div>` : ""}
         <main>${body}</main>
@@ -690,7 +695,7 @@ class KeyVaultPanel extends HTMLElement {
               ${expiry(item.payload)}</span>
           </div></article>`).join("") ||
         `<p class="muted">Nessuna credenziale qui.</p>`}</div>
-      <div class="box"><h3>Sicurezza</h3>
+      ${this._settingsOpen ? `<div class="box"><h3>Sicurezza</h3>
         <label>Nuovo codice del vault
           <input id="new-password" type="password"></label>
         <div class="row-btns">
@@ -708,7 +713,7 @@ class KeyVaultPanel extends HTMLElement {
         </div>
         <p class="muted">Generando una nuova chiave, quella scaricata
         prima smette di valere.</p></div>
-      ${this._adminHtml()}`;
+      ${this._adminHtml()}` : ""}`;
   }
 
   _adminHtml() {
@@ -827,6 +832,7 @@ class KeyVaultPanel extends HTMLElement {
       else if (act === "request-recovery") await this._requestRecovery();
       else if (act === "recover") await this._recover();
       else if (act === "lock") { this._lock(); return; }
+      else if (act === "toggle-settings") this._settingsOpen = !this._settingsOpen;
       else if (act === "new") { this._detail = null; this._view = "edit"; }
       else if (act === "category") this._category = el.dataset.cat;
       else if (act === "open") {
@@ -880,8 +886,8 @@ class KeyVaultPanel extends HTMLElement {
     .wrap{max-width:980px;margin:auto;padding:16px}
     header{display:flex;align-items:center;gap:12px;margin-bottom:16px}
     header small{display:block;color:var(--secondary-text-color)}
-    header .btn{margin-left:auto}.logo{width:44px;height:44px;border-radius:13px;
-      background:#f4f6f8;display:grid;place-items:center;font-size:24px}
+    header .header-actions{margin-left:auto;display:flex;gap:8px;align-items:center}.logo{width:44px;height:44px;border-radius:13px;
+      background:#f4f6f8;display:grid;place-items:center;flex:none}.logo svg{width:34px;height:34px}.btn.gear{font-size:18px;line-height:1;padding:9px 11px}.btn.gear.on{border-color:#38bdf8;color:#38bdf8}
     .center{max-width:520px;margin:24px auto}.big{font-size:52px;text-align:center}
     .center h2{text-align:center} label{display:block;margin:14px 0;
       font-size:14px;font-weight:600}
@@ -935,6 +941,6 @@ class KeyVaultPanel extends HTMLElement {
       .toolbar{grid-template-columns:1fr auto}}`;
   }
 }
-const PANEL_TAG = "key-vault-panel-0-1-6";
+const PANEL_TAG = "key-vault-panel-0-1-7";
 if (!customElements.get(PANEL_TAG))
   customElements.define(PANEL_TAG, KeyVaultPanel);

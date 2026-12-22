@@ -60,6 +60,14 @@ def _handler(method: str):
                 else:
                     result = await manager.async_admin_force_recovery(
                         user.id, payload.get("target_user_id") or "")
+            elif method == "fingerprint_enable":
+                result = await manager.async_fingerprint_enable(
+                    user.id, bool(payload.get("enabled")))
+            elif method == "fingerprint_start":
+                result = await manager.async_fingerprint_start(user.id)
+            elif method == "fingerprint_result":
+                result = await manager.async_fingerprint_result(
+                    user.id, payload.get("ref") or "")
             elif method == "reset_password":
                 result = await manager.async_reset_password(
                     user.id, payload.get("token") or "", payload)
@@ -81,6 +89,8 @@ _COMMANDS = {
     "save": {}, "sharing": {}, "delete": {}, "request_recovery": {},
     "recovery_payload": {}, "reset_password": {},
     "admin_users": {}, "admin_force_recovery": {},
+    "fingerprint_enable": {}, "fingerprint_start": {},
+    "fingerprint_result": {},
 }
 
 
@@ -104,4 +114,6 @@ def async_register_websocket(hass: HomeAssistant) -> None:
                 vol.Optional("wrapped_keys"): {str: str},
                 vol.Optional("pending"): [str],
                 vol.Optional("target_user_id"): str,
+                vol.Optional("enabled"): bool,
+                vol.Optional("ref"): str,
             }))

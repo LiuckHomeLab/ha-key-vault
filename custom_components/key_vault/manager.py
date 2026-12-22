@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import secrets
+import time
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
@@ -33,6 +35,9 @@ class KeyVaultManager:
             hass, STORAGE_VERSION, f"{STORAGE_KEY}.master")
         self._fernet: Fernet | None = None
         self.data = VaultData()
+        # Sblocco con impronta (test): richieste in attesa di conferma
+        # Habix Confirm, solo memoria. ref -> {user_id, state, expires}
+        self._fingerprint_pending: dict = {}
 
     async def async_start(self) -> None:
         self.data = VaultData(await self._store.async_load() or {})
@@ -42,6 +47,11 @@ class KeyVaultManager:
             key = Fernet.generate_key().decode()
             await self._master_store.async_save({"key": key})
         self._fernet = Fernet(key.encode())
+        # Eventi Habix Confirm: conferma/rifiuto impronta verificati.
+        self.hass.bus.async_listen(
+            "habix_confirm_confirmed", self._on_confirm_event)
+        self.hass.bus.async_listen(
+            "habix_confirm_denied", self._on_confirm_event)
 
     def _encrypt_escrow_secret(self, payload: dict) -> dict:
         """Segreto copia di recupero: mai in chiaro nello storage."""
@@ -71,6 +81,8 @@ class KeyVaultManager:
             "recovery_email_configured": bool(
                 self._recovery_entity(user_id)
                 or self.options.get("recovery_notify_service")),
+            "fingerprint_available": self._fingerprint_device(user_id)
+            is not None,
         }
 
     async def async_setup_user(self, user_id, payload):
@@ -232,6 +244,102 @@ class KeyVaultManager:
             payload.get("escrow_secret_encrypted"))
         await self._save()
         return result
+
+    # ------------------------------------------------ sblocco con impronta
+    def _confirm_manager(self):
+        # Integrazione opzionale: niente dipendenza rigida.
+        return self.hass.data.get("habix_confirm")
+
+    def _fingerprint_device(self, user_id):
+        manager = self._confirm_manager()
+        devices = getattr(manager, "devices", None) or {}
+        matches = [did for did, dev in devices.items()
+                   if dev.get("user_id") == user_id]
+        return matches[0] if len(matches) == 1 else None
+
+    def _on_confirm_event(self, event) -> None:
+        data = event.data or {}
+        if data.get("action_id") != "key_vault.unlock":
+            return
+        ref = (data.get("data") or {}).get("ref") or ""
+        pending = self._fingerprint_pending.get(ref)
+        if not pending or pending["user_id"] != data.get("user_id"):
+            return
+        pending["state"] = ("approved" if event.event_type
+                            == "habix_confirm_confirmed" else "denied")
+        pending["expires"] = time.time() + 60
+        _LOGGER.info("Key Vault: sblocco impronta %s per utente %s",
+                     pending["state"], pending["user_id"])
+
+    async def async_fingerprint_enable(self, user_id, enabled):
+        # Il pannello lo propone solo dopo sblocco con password
+        # (prima volta password, poi impronta).
+        if enabled and self._fingerprint_device(user_id) is None:
+            raise VaultError(
+                "Nessun telefono Habix Confirm abbinato al tuo utente: "
+                "abbinalo prima, poi attiva l'impronta")
+        result = self.data.set_fingerprint_unlock(user_id, enabled)
+        await self._save()
+        return result
+
+    async def async_fingerprint_start(self, user_id):
+        record = self.data.users.get(user_id) or {}
+        if not record.get("fingerprint_unlock"):
+            raise VaultError(
+                "Sblocco con impronta non attivo: sblocca con la "
+                "password e attivalo in Sicurezza")
+        if not (record.get("escrow_wrapped_private")
+                and record.get("escrow_secret_encrypted")):
+            raise VaultError(
+                "Copia di recupero non pronta: sblocca una volta con "
+                "la password")
+        manager = self._confirm_manager()
+        if manager is None or self._fingerprint_device(user_id) is None:
+            raise VaultError(
+                "Habix Confirm non disponibile o telefono non abbinato")
+        ref = secrets.token_hex(16)
+        challenge = manager.create_challenge(
+            action_id="key_vault.unlock",
+            title="Sblocca Key Vault",
+            description="Conferma con l'impronta per sbloccare il "
+                        "tuo Key Vault.",
+            data={"ref": ref}, user_id=user_id)
+        if challenge is None:
+            raise VaultError("Telefono Habix Confirm non abbinato")
+        self._fingerprint_pending = {
+            k: v for k, v in self._fingerprint_pending.items()
+            if v["expires"] > time.time()}
+        self._fingerprint_pending[ref] = {
+            "user_id": user_id, "state": "pending",
+            "expires": time.time() + 90}
+        return {"ok": True, "ref": ref}
+
+    async def async_fingerprint_result(self, user_id, ref):
+        pending = self._fingerprint_pending.get(ref or "")
+        if (not pending or pending["user_id"] != user_id
+                or pending["expires"] < time.time()):
+            self._fingerprint_pending.pop(ref or "", None)
+            return {"state": "expired"}
+        if pending["state"] != "approved":
+            state = pending["state"]
+            if state == "denied":
+                self._fingerprint_pending.pop(ref, None)
+            return {"state": state}
+        # Approvato con impronta verificata: rilascia la copia di
+        # recupero (stesso meccanismo del recupero admin). Il
+        # pannello la ruota subito dopo lo sblocco.
+        self._fingerprint_pending.pop(ref, None)
+        record = self.data.users.get(user_id) or {}
+        try:
+            secret = self._fernet.decrypt(
+                record["escrow_secret_encrypted"].encode()).decode()
+        except (InvalidToken, AttributeError, KeyError) as err:
+            raise VaultError(
+                "Copia di recupero non leggibile: usa la password") from err
+        return {"state": "approved",
+                "escrow_wrapped_private":
+                    record["escrow_wrapped_private"],
+                "escrow_secret": secret}
 
 
 def _mask_email(email: str) -> str:

@@ -203,10 +203,21 @@ def test_object_item_opaque_sharing():
     assert data.list_items("anna", names) == []  # revoca immediata
 
 
+def test_fingerprint_unlock_flag():
+    data = VaultData()
+    make_user(data, "luca")
+    assert data.my_vault("luca")["fingerprint_unlock"] is False
+    data.set_fingerprint_unlock("luca", True)
+    assert data.my_vault("luca")["fingerprint_unlock"] is True
+    data.set_fingerprint_unlock("luca", False)
+    assert data.my_vault("luca")["fingerprint_unlock"] is False
+
+
 if __name__ == "__main__":
     test_private_share_revoke_pending()
     test_recovery_token_single_use()
     test_email_required_and_legacy_migration()
     test_admin_force_recovery_same_vault()
     test_object_item_opaque_sharing()
+    test_fingerprint_unlock_flag()
     print("test_vault OK")

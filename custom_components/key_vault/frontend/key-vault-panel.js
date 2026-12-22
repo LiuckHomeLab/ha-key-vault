@@ -1,4 +1,4 @@
-// Key Vault Panel v0.1.9
+// Key Vault Panel v0.1.10
 // Cifratura nel browser: codice utente -> PBKDF2 -> chiave privata RSA
 // cifrata; ogni credenziale ha una chiave AES propria, cifrata per il
 // proprietario e per chi riceve la condivisione. HA conserva solo cifrato.
@@ -415,8 +415,51 @@ class KeyVaultPanel extends HTMLElement {
       return;
     }
     await this._ensureEscrow();
+    this._unlockedWithPassword = true;
     await this._refreshItems();
     this._view = "list"; this._armLock(); this._render();
+  }
+
+  // Sblocco con impronta (test Habix Confirm): prima volta password
+  // (attivazione in Sicurezza), poi impronta. HA rilascia la copia di
+  // recupero solo dopo firma biometrica verificata; subito dopo lo
+  // sblocco la copia viene ruotata.
+  async _fingerprintUnlock() {
+    const { ref } = await this._ws("fingerprint_start");
+    this._say("Apri Habix Confirm sul telefono e conferma con " +
+      "l'impronta");
+    const deadline = Date.now() + 90000;
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 2000));
+      const result = await this._ws("fingerprint_result", { ref });
+      if (result.state === "approved") {
+        this._privateKey = await unwrapPrivate(
+          result.escrow_wrapped_private, result.escrow_secret);
+        this._unlockedWithPassword = false;
+        await this._ws("update_wrapped",
+          await escrowPayload(this._privateKey));
+        this._status = await this._ws("status");
+        await this._refreshItems();
+        this._view = "list"; this._armLock(); this._render();
+        this._say("Vault sbloccato con impronta");
+        return;
+      }
+      if (result.state === "denied")
+        throw new Error("Conferma rifiutata sul telefono");
+      if (result.state === "expired") break;
+    }
+    throw new Error("Tempo scaduto: riprova o usa la password");
+  }
+
+  async _toggleFingerprint() {
+    const enabled = !this._status.my_vault?.fingerprint_unlock;
+    if (enabled && !this._unlockedWithPassword)
+      throw new Error("Per attivare l'impronta sblocca prima con " +
+        "la password");
+    await this._ws("fingerprint_enable", { enabled });
+    this._status = await this._ws("status");
+    this._say(enabled ? "Sblocco con impronta attivo"
+      : "Sblocco con impronta disattivato");
   }
 
   async _forcedChange() {
@@ -745,6 +788,12 @@ class KeyVaultPanel extends HTMLElement {
         <input id="unlock-password" type="password"
           placeholder="••••••••" autocomplete="current-password"></label>
       <button class="btn grad" data-act="unlock">Sblocca</button>
+      ${this._status?.my_vault?.fingerprint_unlock &&
+        this._status?.fingerprint_available ? `<button
+        class="btn ghost" data-act="fingerprint-unlock">
+        Sblocca con impronta</button>
+      <p class="muted">Tocca, poi apri Habix Confirm sul telefono
+      e conferma con l'impronta.</p>` : ""}
       <p class="center-link"><button class="link"
         data-act="request-recovery">Codice dimenticato? Recupero con
         email + chiave</button></p>
@@ -1066,7 +1115,19 @@ class KeyVaultPanel extends HTMLElement {
             Nuova chiave di recupero</button>
         </div>
         <p class="muted">Generando una nuova chiave, quella scaricata
-        prima smette di valere. Il vault resta sempre lo stesso.</p></div>
+        prima smette di valere. Il vault resta sempre lo stesso.</p>
+        <div class="row-btns">
+          <button class="btn small ghost" data-act="toggle-fingerprint">
+            ${this._status.my_vault?.fingerprint_unlock
+              ? "Disattiva sblocco con impronta"
+              : "Attiva sblocco con impronta"}</button>
+        </div>
+        <p class="muted">${this._status.fingerprint_available
+          ? "Telefono Habix Confirm abbinato: dopo l'attivazione, " +
+            "alla schermata di sblocco potrai usare l'impronta " +
+            "invece della password (test)."
+          : "Per l'impronta serve l'app Habix Confirm abbinata al " +
+            "tuo utente Home Assistant."}</p></div>
       ${this._adminHtml()}`;
   }
 
@@ -1314,6 +1375,10 @@ class KeyVaultPanel extends HTMLElement {
     try {
       if (act === "setup") await this._setup();
       else if (act === "unlock") await this._unlock();
+      else if (act === "fingerprint-unlock")
+        await this._fingerprintUnlock();
+      else if (act === "toggle-fingerprint")
+        await this._toggleFingerprint();
       else if (act === "request-recovery") await this._requestRecovery();
       else if (act === "recover") await this._recover();
       else if (act === "lock") { this._lock(); return; }
@@ -1613,6 +1678,6 @@ class KeyVaultPanel extends HTMLElement {
       .wrap{padding:12px 12px 40px}}`;
   }
 }
-const PANEL_TAG = "key-vault-panel-0-1-9";
+const PANEL_TAG = "key-vault-panel-0-1-10";
 if (!customElements.get(PANEL_TAG))
   customElements.define(PANEL_TAG, KeyVaultPanel);

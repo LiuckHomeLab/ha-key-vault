@@ -102,9 +102,18 @@ class VaultData:
                 "has_escrow": bool(
                     record.get("escrow_wrapped_private")
                     and record.get("escrow_secret_encrypted")),
+                "fingerprint_unlock": bool(
+                    record.get("fingerprint_unlock")),
                 "recovery_mode": record.get("recovery_mode") or (
                     "legacy" if record.get("recovery_questions")
                     else "key")}
+
+    def set_fingerprint_unlock(self, user_id: str, enabled: bool) -> dict:
+        record = self.users.get(user_id)
+        if not record:
+            raise VaultError("Vault non ancora creato")
+        record["fingerprint_unlock"] = bool(enabled)
+        return {"ok": True, "fingerprint_unlock": bool(enabled)}
 
     def update_wrapped(self, user_id: str, payload: dict) -> dict:
         record = self.users.get(user_id)

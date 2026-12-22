@@ -1,4 +1,4 @@
-// Key Vault Panel v0.1.0
+// Key Vault Panel v0.1.1
 // Cifratura nel browser: codice utente -> PBKDF2 -> chiave privata RSA
 // cifrata; ogni credenziale ha una chiave AES propria, cifrata per il
 // proprietario e per chi riceve la condivisione. HA conserva solo cifrato.
@@ -451,8 +451,11 @@ class KeyVaultPanel extends HTMLElement {
       <button class="btn" data-act="unlock">Sblocca</button>
       <button class="link" data-act="request-recovery">
         Hai dimenticato il codice?</button>
-      <p class="muted">Ti invieremo un link via email: poi dovrai
-      rispondere alle tue domande di recupero.</p></div>`;
+      ${this._status?.recovery_email_configured ? `<p class="muted">Ti
+      invieremo un link via email: poi dovrai rispondere alle tue
+      domande di recupero.</p>` : `<p class="muted">⚠ Recupero via
+      email non attivo per te: un amministratore deve associare la tua
+      entità email nelle opzioni di Key Vault.</p>`}</div>`;
     else if (this._view === "recover") body = `
       <div class="center"><div class="big">✉️</div>
       <h2>Recupera l'accesso</h2>
@@ -746,6 +749,6 @@ class KeyVaultPanel extends HTMLElement {
       .toolbar{grid-template-columns:1fr auto}}`;
   }
 }
-const PANEL_TAG = "key-vault-panel-0-1-0";
+const PANEL_TAG = "key-vault-panel-0-1-1";
 if (!customElements.get(PANEL_TAG))
   customElements.define(PANEL_TAG, KeyVaultPanel);

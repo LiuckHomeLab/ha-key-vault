@@ -1,7 +1,7 @@
 """Costanti per Key Vault."""
 
 DOMAIN = "key_vault"
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 FRONTEND_URL = "/key_vault"
 PANEL_URL_PATH = "key-vault"
 PANEL_ELEMENT = f"key-vault-panel-{VERSION.replace('.', '-')}"

@@ -58,10 +58,13 @@ riavvia Home Assistant e aggiungi l'integrazione da
 **Impostazioni → Dispositivi e servizi**. Il pannello **Key Vault**
 compare nella barra laterale per tutti gli utenti.
 
-Per il recupero via email serve un servizio email (integrazione SMTP di
-Home Assistant): nelle **opzioni** di Key Vault imposta il servizio,
-ad esempio `notify.smtp`. Senza, il recupero via email è disattivato e
-il pannello lo dichiara.
+Per il recupero via email serve l'integrazione **SMTP** di Home
+Assistant (Impostazioni → Dispositivi e servizi → Aggiungi integrazione
+→ SMTP; per Gmail serve una password per le app): crea un'entità
+`notify.*` per ogni destinatario. Nelle **opzioni** di Key Vault
+associa a ogni utente la sua entità email: il link di recupero viene
+inviato a quell'entità. Senza entità associata, il recupero via email
+è disattivato per quell'utente e il pannello lo dichiara.
 
 ## Limiti
 

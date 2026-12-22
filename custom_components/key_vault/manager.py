@@ -42,7 +42,8 @@ class KeyVaultManager:
             "my_vault": self.data.my_vault(user_id),
             "users": self.data.public_users(users),
             "recovery_email_configured": bool(
-                self.options.get("recovery_notify_service")),
+                self._recovery_entity(user_id)
+                or self.options.get("recovery_notify_service")),
         }
 
     async def async_setup_user(self, user_id, payload):
@@ -74,29 +75,42 @@ class KeyVaultManager:
         await self._save()
         return result
 
+    def _recovery_entity(self, user_id) -> str:
+        entities = self.options.get("recovery_entities") or {}
+        return str(entities.get(user_id) or "").strip()
+
     async def async_request_recovery(self, user_id):
+        entity_id = self._recovery_entity(user_id)
         service = str(self.options.get("recovery_notify_service") or "")
-        if "." not in service:
+        if not entity_id and "." not in service:
             raise VaultError(
-                "Recupero via email non configurato: un amministratore "
-                "deve impostare il servizio email nelle opzioni di "
+                "Recupero via email non attivo per te: un amministratore "
+                "deve associare la tua entità email nelle opzioni di "
                 "Key Vault")
         token, email = self.data.create_recovery_token(user_id)
         await self._save()
         base = (self.hass.config.external_url
                 or self.hass.config.internal_url or "").rstrip("/")
         link = f"{base}/key-vault?recovery={token}"
-        domain, name = service.split(".", 1)
-        await self.hass.services.async_call(domain, name, {
-            "title": "Key Vault — recupero accesso",
-            "message": (
-                "Hai chiesto di recuperare l'accesso al tuo Key Vault.\n\n"
-                f"Apri questo link entro 30 minuti:\n{link}\n\n"
-                "Per impostare un nuovo codice dovrai rispondere alle "
-                "domande di recupero che hai impostato. Se non hai chiesto "
-                "tu il recupero, ignora questa email."),
-            "target": [email],
-        }, blocking=True)
+        title = "Key Vault — recupero accesso"
+        message = (
+            "Hai chiesto di recuperare l'accesso al tuo Key Vault.\n\n"
+            f"Apri questo link entro 30 minuti:\n{link}\n\n"
+            "Per impostare un nuovo codice dovrai rispondere alle "
+            "domande di recupero che hai impostato. Se non hai chiesto "
+            "tu il recupero, ignora questa email.")
+        if entity_id:
+            # SMTP attuale di HA: entità notify per destinatario.
+            await self.hass.services.async_call(
+                "notify", "send_message",
+                {"title": title, "message": message},
+                target={"entity_id": entity_id}, blocking=True)
+        else:
+            # Fallback legacy: servizio tipo notify.smtp con target email.
+            domain, name = service.split(".", 1)
+            await self.hass.services.async_call(domain, name, {
+                "title": title, "message": message, "target": [email],
+            }, blocking=True)
         return {"ok": True, "email_hint": _mask_email(email)}
 
     async def async_recovery_payload(self, user_id, token):

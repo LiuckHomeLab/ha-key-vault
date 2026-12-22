@@ -1,0 +1,92 @@
+"""Comandi websocket Key Vault. Permessi lato server, per utente.
+
+Nessun comando restituisce dati di un altro utente: ognuno riceve solo le
+proprie credenziali e quelle condivise con lui, sempre cifrate. Nemmeno
+l'amministratore ha un percorso di lettura delle credenziali altrui.
+"""
+
+from __future__ import annotations
+
+import voluptuous as vol
+from homeassistant.components import websocket_api
+from homeassistant.core import HomeAssistant, callback
+
+from .const import DOMAIN
+from .manager import get_manager
+from .vault import VaultError
+
+
+def _handler(method: str):
+    async def _run(hass, connection, msg):
+        manager = get_manager(hass)
+        if manager is None:
+            connection.send_error(msg["id"], "not_configured",
+                                  "Key Vault non configurata")
+            return
+        user = connection.user
+        if not user:
+            connection.send_error(msg["id"], "not_allowed",
+                                  "Utente non autenticato")
+            return
+        payload = {k: v for k, v in msg.items() if k not in ("id", "type")}
+        try:
+            if method == "status":
+                result = await manager.async_status(user.id)
+            elif method == "setup":
+                result = await manager.async_setup_user(user.id, payload)
+            elif method == "update_wrapped":
+                result = await manager.async_update_wrapped(user.id, payload)
+            elif method == "list":
+                result = await manager.async_list(user.id)
+            elif method == "save":
+                result = await manager.async_save_item(user.id, payload)
+            elif method == "sharing":
+                result = await manager.async_update_sharing(user.id, payload)
+            elif method == "delete":
+                result = await manager.async_delete_item(
+                    user.id, payload.get("item_id") or "")
+            elif method == "request_recovery":
+                result = await manager.async_request_recovery(user.id)
+            elif method == "recovery_payload":
+                result = await manager.async_recovery_payload(
+                    user.id, payload.get("token") or "")
+            elif method == "reset_password":
+                result = await manager.async_reset_password(
+                    user.id, payload.get("token") or "",
+                    payload.get("wrapped_private"))
+            else:  # pragma: no cover
+                raise VaultError("Comando sconosciuto")
+        except VaultError as err:
+            connection.send_error(msg["id"], "vault_error", str(err))
+            return
+        connection.send_result(msg["id"], result)
+
+    return _run
+
+
+_COMMANDS = {
+    "status": {}, "setup": {}, "update_wrapped": {}, "list": {},
+    "save": {}, "sharing": {}, "delete": {}, "request_recovery": {},
+    "recovery_payload": {}, "reset_password": {},
+}
+
+
+@callback
+def async_register_websocket(hass: HomeAssistant) -> None:
+    for name in _COMMANDS:
+        websocket_api.async_register_command(
+            hass, f"{DOMAIN}/{name}", _handler(name),
+            websocket_api.BASE_COMMAND_MESSAGE_SCHEMA.extend({
+                vol.Required("type"): f"{DOMAIN}/{name}",
+                vol.Optional("item_id"): str,
+                vol.Optional("token"): str,
+                vol.Optional("email"): str,
+                vol.Optional("iv"): str,
+                vol.Optional("ct"): str,
+                vol.Optional("public_key"): dict,
+                vol.Optional("wrapped_private"): dict,
+                vol.Optional("recovery_wrapped_private"): dict,
+                vol.Optional("wrapped_keys"): {str: str},
+                vol.Optional("pending"): [str],
+                vol.Optional("recovery_questions"): [str],
+            }))

@@ -1,4 +1,4 @@
-// Key Vault Panel v0.1.5
+// Key Vault Panel v0.1.6
 // Cifratura nel browser: codice utente -> PBKDF2 -> chiave privata RSA
 // cifrata; ogni credenziale ha una chiave AES propria, cifrata per il
 // proprietario e per chi riceve la condivisione. HA conserva solo cifrato.
@@ -935,6 +935,6 @@ class KeyVaultPanel extends HTMLElement {
       .toolbar{grid-template-columns:1fr auto}}`;
   }
 }
-const PANEL_TAG = "key-vault-panel-0-1-5";
+const PANEL_TAG = "key-vault-panel-0-1-6";
 if (!customElements.get(PANEL_TAG))
   customElements.define(PANEL_TAG, KeyVaultPanel);

@@ -312,7 +312,8 @@ class KeyVaultManager:
         self._fingerprint_pending[ref] = {
             "user_id": user_id, "state": "pending",
             "expires": time.time() + 90}
-        return {"ok": True, "ref": ref}
+        return {"ok": True, "ref": ref,
+                "challenge_id": challenge["challenge_id"]}
 
     async def async_fingerprint_result(self, user_id, ref):
         pending = self._fingerprint_pending.get(ref or "")

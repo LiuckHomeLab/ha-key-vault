@@ -1,4 +1,4 @@
-// Key Vault Panel v0.1.10
+// Key Vault Panel v0.1.11
 // Cifratura nel browser: codice utente -> PBKDF2 -> chiave privata RSA
 // cifrata; ogni credenziale ha una chiave AES propria, cifrata per il
 // proprietario e per chi riceve la condivisione. HA conserva solo cifrato.
@@ -425,12 +425,36 @@ class KeyVaultPanel extends HTMLElement {
   // recupero solo dopo firma biometrica verificata; subito dopo lo
   // sblocco la copia viene ruotata.
   async _fingerprintUnlock() {
-    const { ref } = await this._ws("fingerprint_start");
-    this._say("Apri Habix Confirm sul telefono e conferma con " +
-      "l'impronta");
+    const { ref, challenge_id } = await this._ws("fingerprint_start");
+    // Flusso diretto: si apre Habix Confirm da sola (prompt impronta
+    // automatico), alla conferma l'app si chiude e si torna qui.
+    // Companion Android non accetta scheme custom grezzi nella
+    // WebView: serve l'URI intent (come nelle notifiche).
+    const isAndroid = /Android/i.test(navigator.userAgent || "");
+    if (isAndroid && challenge_id) {
+      this._say("Apro Habix Confirm: conferma con l'impronta");
+      window.location.href =
+        `intent://challenge/${challenge_id}` +
+        "#Intent;scheme=habixconfirm;package=it.habix.confirm;end";
+    } else {
+      this._say("Apri Habix Confirm sul telefono e conferma con " +
+        "l'impronta");
+    }
     const deadline = Date.now() + 90000;
     while (Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 2000));
+      // Attesa breve, ma controllo immediato al ritorno in HA
+      // (timers WebView in background possono essere sospesi).
+      await new Promise((r) => {
+        const t = setTimeout(r, 1500);
+        const onVis = () => {
+          if (!document.hidden) {
+            clearTimeout(t);
+            document.removeEventListener("visibilitychange", onVis);
+            r();
+          }
+        };
+        document.addEventListener("visibilitychange", onVis);
+      });
       const result = await this._ws("fingerprint_result", { ref });
       if (result.state === "approved") {
         this._privateKey = await unwrapPrivate(
@@ -792,8 +816,8 @@ class KeyVaultPanel extends HTMLElement {
         this._status?.fingerprint_available ? `<button
         class="btn ghost" data-act="fingerprint-unlock">
         Sblocca con impronta</button>
-      <p class="muted">Tocca, poi apri Habix Confirm sul telefono
-      e conferma con l'impronta.</p>` : ""}
+      <p class="muted">Si apre Habix Confirm: conferma con
+      l'impronta e torni qui, vault sbloccato.</p>` : ""}
       <p class="center-link"><button class="link"
         data-act="request-recovery">Codice dimenticato? Recupero con
         email + chiave</button></p>
@@ -1678,6 +1702,6 @@ class KeyVaultPanel extends HTMLElement {
       .wrap{padding:12px 12px 40px}}`;
   }
 }
-const PANEL_TAG = "key-vault-panel-0-1-10";
+const PANEL_TAG = "key-vault-panel-0-1-11";
 if (!customElements.get(PANEL_TAG))
   customElements.define(PANEL_TAG, KeyVaultPanel);

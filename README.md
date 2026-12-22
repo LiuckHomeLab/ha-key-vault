@@ -2,10 +2,12 @@
 
 ![Key Vault](custom_components/key_vault/brand/logo.png)
 
-Password e PIN privati per utente dentro Home Assistant, cifrati nel
-browser. Parte della suite **Habix Home Suite**.
+Password, PIN e oggetti privati per utente dentro Home Assistant,
+cifrati nel browser. Parte della suite **Habix Home Suite**.
 
 ![Pannello Key Vault — credenziali](docs/pannello.png)
+
+![Pannello Key Vault — oggetti](docs/oggetti.png)
 
 ## Cosa fa
 
@@ -21,6 +23,15 @@ browser. Parte della suite **Habix Home Suite**.
 - Categorie, ricerca, PIN/password, note sicure, scadenza, generatore
   password, mostra per 15 secondi, copia, blocco automatico dopo
   5 minuti.
+- **Oggetti** (selettore in alto nel pannello): ricordo
+  oggetto-luogo — dove hai messo le cose (armadio, soffitta, cantina…
+  luoghi liberi, creati da te) con dettaglio del posto, quantità,
+  note, vista «Per luogo», ricerca per oggetto o per luogo, «Segna
+  ritrovato» e spostamento in due tocchi. Stesso vault e stesso
+  codice, cifrati come le credenziali (il tipo di voce sta dentro il
+  payload cifrato: il server non distingue), privati di default,
+  condivisione e revoca per singolo oggetto come per le credenziali.
+  Niente foto nella prima versione.
 
 ## Come è cifrato
 
@@ -28,8 +39,9 @@ La cifratura avviene **nel browser**, non sul server:
 
 - la password dell'utente deriva una chiave (PBKDF2, 600.000
   iterazioni) che cifra la sua chiave privata RSA;
-- ogni credenziale ha una chiave AES propria, cifrata per il
-  proprietario e per ciascun destinatario della condivisione;
+- ogni voce (credenziale o oggetto) ha una chiave AES propria,
+  cifrata per il proprietario e per ciascun destinatario della
+  condivisione;
 - la **chiave di recupero scaricabile non viene salvata** in Home
   Assistant: cifra una seconda copia della chiave privata e la conosce
   solo chi ha scaricato il file;
@@ -101,5 +113,5 @@ inviato a quell'entità. Senza entità associata, il recupero via email
 - Pensato per PIN e password di famiglia in HA (allarme, Wi-Fi,
   servizi condivisi), non sostituisce un password manager completo con
   autocompilazione nel browser.
-- Nessuna entità/sensore: le credenziali non finiscono mai in stati,
+- Nessuna entità/sensore: credenziali e oggetti non finiscono mai in stati,
   log, automazioni o notifiche.

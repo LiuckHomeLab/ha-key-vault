@@ -169,9 +169,44 @@ def test_admin_force_recovery_same_vault():
     assert data.recovery_payload("vecchio", token)["mode"] == "admin"
 
 
+def test_object_item_opaque_sharing():
+    # Gli oggetti sono voci come le credenziali: il server conserva
+    # solo cifrato opaco (il tipo sta nel payload cifrato) e applica
+    # gli stessi permessi di condivisione/revoca.
+    data = VaultData()
+    make_user(data, "luca")
+    make_user(data, "anna")
+    data.save_item("luca", {"item_id": "o1", "iv": "aXY=",
+                            "ct": "oggetto-cifrato",
+                            "wrapped_keys": {"luca": "blob-luca"},
+                            "pending": []})
+    names = {"luca": "Luca", "anna": "Anna"}
+    assert data.list_items("anna", names) == []  # privato di default
+    data.update_sharing("luca", {
+        "item_id": "o1",
+        "wrapped_keys": {"luca": "blob-luca", "anna": "blob-anna"},
+        "pending": []})
+    shared = data.list_items("anna", names)
+    assert len(shared) == 1 and shared[0]["ct"] == "oggetto-cifrato"
+    # La destinataria non puo' spostare/modificare l'oggetto.
+    try:
+        data.save_item("anna", {"item_id": "o1", "iv": "aXY=",
+                                "ct": "altro",
+                                "wrapped_keys": {"anna": "x"}})
+    except VaultError:
+        pass
+    else:
+        raise AssertionError("permesso negato atteso")
+    data.update_sharing("luca", {"item_id": "o1",
+                                 "wrapped_keys": {"luca": "blob-luca"},
+                                 "pending": []})
+    assert data.list_items("anna", names) == []  # revoca immediata
+
+
 if __name__ == "__main__":
     test_private_share_revoke_pending()
     test_recovery_token_single_use()
     test_email_required_and_legacy_migration()
     test_admin_force_recovery_same_vault()
+    test_object_item_opaque_sharing()
     print("test_vault OK")

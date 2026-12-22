@@ -1,7 +1,8 @@
 """Comandi websocket Key Vault. Permessi lato server, per utente.
 
 Nessun comando restituisce dati di un altro utente: ognuno riceve solo le
-proprie credenziali e quelle condivise con lui, sempre cifrate. L'amministratore può solo
+proprie voci (credenziali e oggetti) e quelle condivise con lui,
+sempre cifrate. L'amministratore può solo
 forzare l'invio dell'email di recupero (stesso vault, mai azzerato):
 il link va all'utente e funziona solo col suo login HA.
 """

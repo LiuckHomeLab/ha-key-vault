@@ -1,9 +1,51 @@
-// Key Vault Panel v0.1.8
+// Key Vault Panel v0.1.9
 // Cifratura nel browser: codice utente -> PBKDF2 -> chiave privata RSA
 // cifrata; ogni credenziale ha una chiave AES propria, cifrata per il
 // proprietario e per chi riceve la condivisione. HA conserva solo cifrato.
 const ITERATIONS = 600000;
 const CATEGORIES = ["Casa", "Banca", "Web", "PIN", "Lavoro", "Altro"];
+// Oggetti (render approvato 22/12/2026): ricordo oggetto-luogo nello
+// stesso vault, cifrato come le credenziali (il tipo sta dentro il
+// payload cifrato, il server non distingue). Luoghi liberi: questi
+// sono solo le scorciatoie iniziali, quelli creati dall'utente si
+// aggiungono da soli.
+const DEFAULT_PLACES = ["Armadio", "Soffitta", "Cantina", "Garage",
+  "Studio", "Cucina"];
+const PLACE_ICONS = {
+  Armadio: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="3" width="14" height="18" rx="1"/><path d="M12 3v18M10 12h.01M14 12h.01"/></svg>',
+  Soffitta: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12 12 4l9 8"/><path d="M6 10v9h12v-9"/><path d="M9.5 19v-5h5v5"/></svg>',
+  Cantina: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 3h4M11 3v5l-2.5 4v8a1.5 1.5 0 0 0 1.5 1.5h4A1.5 1.5 0 0 0 15.5 20v-8L13 8V3"/><path d="M8.5 15h7"/></svg>',
+  Garage: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.5 6.5a4 4 0 0 1 5.6-3.6l-3 3 1.4 2.8 3.4-.6a4 4 0 0 1-5.2 4.4L8 21.2a2 2 0 0 1-2.8-2.8l8.7-8.7a4 4 0 0 1 .6-3.2z"/></svg>',
+  Studio: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="12" rx="2"/><path d="M9 21h6M12 17v4"/></svg>',
+  Cucina: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 11h16v3a7 7 0 0 1-7 7h-2a7 7 0 0 1-7-7z"/><path d="M2 11h20M9 7c0-1.5 1.5-1.5 1.5-3M14 7c0-1.5 1.5-1.5 1.5-3"/></svg>',
+};
+const PIN_ICON = '<svg viewBox="0 0 24 24" fill="none" ' +
+  'stroke="currentColor" stroke-width="2"><path d="M12 21s-7-5.5-7-11a7 7 0 0 1 14 0c0 5.5-7 11-7 11z"/>' +
+  '<circle cx="12" cy="10" r="2.6"/></svg>';
+const placeTileHtml = (place, big = false) => {
+  const known = DEFAULT_PLACES.includes(place);
+  const cls = known ? `t-place-${place.toLowerCase()}` : "t-altro";
+  return `<div class="tile ${cls}${big ? " big-tile" : ""}">` +
+    `${known ? PLACE_ICONS[place] : PIN_ICON}</div>`;
+};
+const isObject = (item) => item?.payload?.type === "object";
+const qtyText = (p) => {
+  const qty = Number(p.quantity) || 0;
+  if (qty > 1) return `${qty} ${p.quantity_label || ""}`.trim();
+  if (qty === 1 && p.quantity_label) return `1 ${p.quantity_label}`;
+  return "";
+};
+const updatedText = (item) => {
+  const when = new Date((item.updated || 0) * 1000);
+  const today = new Date();
+  const day = (d) => d.toDateString();
+  if (day(when) === day(today)) return "Aggiornato oggi";
+  const yesterday = new Date(today - 86400000);
+  if (day(when) === day(yesterday)) return "Aggiornato ieri";
+  const opts = { day: "numeric", month: "long" };
+  if (when.getFullYear() !== today.getFullYear()) opts.year = "numeric";
+  return `Aggiornato il ${when.toLocaleDateString("it-IT", opts)}`;
+};
 // Restyling Habix (render approvato 22/12/2026): tile colorata per
 // categoria con icone SVG a linea, niente emoji chiave/PIN.
 const CATEGORY_ICONS = {
@@ -145,6 +187,10 @@ class KeyVaultPanel extends HTMLElement {
     this._recoveryWrapped = null; this._recoveryMode = "key";
     this._settingsOpen = false; this._lockAt = 0; this._lockTick = null;
     this._editCategory = "Casa";
+    this._section = "credentials"; this._objSearch = "";
+    this._objPlace = "Tutti"; this._editKind = "credential";
+    this._editPlace = "Soffitta"; this._customPlace = false;
+    this._editQty = 1;
     this._recoveryEscrowSecret = ""; this._recoveryToken =
       new URLSearchParams(location.search).get("recovery") || "";
   }
@@ -462,20 +508,10 @@ class KeyVaultPanel extends HTMLElement {
         "recupero resta la stessa.");
   }
 
-  async _saveItem() {
-    const root = this.shadowRoot;
-    const get = (id) => root.querySelector(id).value.trim();
-    const payload = {
-      title: get("#item-title"), username: get("#item-username"),
-      secret: root.querySelector("#item-secret").value,
-      category: get("#item-category") || "Altro",
-      notes: get("#item-notes"), expires: get("#item-expires"),
-      kind: get("#item-kind") || "password",
-    };
-    if (!payload.title || !payload.secret)
-      throw new Error("Nome e password/PIN sono obbligatori");
-    const existing = this._detail?.id
-      ? this._items.find((i) => i.id === this._detail.id) : null;
+  // Salva un payload cifrato (credenziale o oggetto): stessa chiave
+  // per voce, cifrata per proprietario e destinatari. Il tipo sta
+  // dentro il payload, il server vede solo cifrato.
+  async _persistPayload(existing, payload) {
     let rawKey, wrappedKeys, pending;
     if (existing) {
       rawKey = existing.rawKey; wrappedKeys = { ...existing.wrapped_keys };
@@ -488,11 +524,70 @@ class KeyVaultPanel extends HTMLElement {
       pending = [];
     }
     const { iv, ct } = await encryptPayload(rawKey, payload);
-    await this._ws("save", { item_id: existing?.id, iv, ct,
+    const result = await this._ws("save", { item_id: existing?.id, iv, ct,
       wrapped_keys: wrappedKeys, pending });
     await this._refreshItems();
+    return result.item_id || existing?.id;
+  }
+
+  async _saveItem() {
+    const root = this.shadowRoot;
+    const get = (id) => root.querySelector(id).value.trim();
+    const payload = {
+      type: "credential",
+      title: get("#item-title"), username: get("#item-username"),
+      secret: root.querySelector("#item-secret").value,
+      category: get("#item-category") || "Altro",
+      notes: get("#item-notes"), expires: get("#item-expires"),
+      kind: get("#item-kind") || "password",
+    };
+    if (!payload.title || !payload.secret)
+      throw new Error("Nome e password/PIN sono obbligatori");
+    const existing = this._detail?.id
+      ? this._items.find((i) => i.id === this._detail.id) : null;
+    await this._persistPayload(existing, payload);
     this._view = "list"; this._detail = null; this._armLock();
     this._say("Credenziale salvata");
+  }
+
+  async _saveObject() {
+    const root = this.shadowRoot;
+    const get = (id) => root.querySelector(id)?.value.trim() || "";
+    const place = this._customPlace ? get("#obj-place-custom")
+      : this._editPlace;
+    const existing = this._detail?.id
+      ? this._items.find((i) => i.id === this._detail.id) : null;
+    const payload = {
+      type: "object",
+      title: get("#obj-title"), place,
+      detail: get("#obj-detail"),
+      quantity: this._editQty,
+      quantity_label: get("#obj-qty-label"),
+      notes: get("#obj-notes"),
+      // Se cambia posto non e' piu' "ritrovato" li'.
+      found_at: existing && existing.payload.place === place
+        ? existing.payload.found_at || "" : "",
+    };
+    if (!payload.title) throw new Error("Scrivi che oggetto è");
+    if (!payload.place) throw new Error("Scrivi dove sta");
+    const id = await this._persistPayload(existing, payload);
+    this._detail = this._items.find((i) => i.id === id) || null;
+    this._view = this._detail ? "detail" : "list";
+    this._armLock();
+    this._say(existing
+      ? `Salvato cifrato: «${payload.title}» ora sta in ${place}.`
+      : `Salvato cifrato: «${payload.title}» in ${place}, ` +
+        "privato di default.");
+  }
+
+  async _markFound(item) {
+    const payload = { ...item.payload,
+      found_at: new Date().toISOString() };
+    await this._persistPayload(item, payload);
+    this._detail = this._items.find((i) => i.id === item.id) || null;
+    this._armLock();
+    this._say("Segnato come ritrovato. Il luogo resta salvato per " +
+      "la prossima volta.");
   }
 
   async _toggleShare(item, user, on) {
@@ -511,16 +606,24 @@ class KeyVaultPanel extends HTMLElement {
     await this._refreshItems();
     this._detail = this._items.find((i) => i.id === item.id) || null;
     this._armLock();
-    this._say(on ? `Condivisa con ${user.name}`
-      : `Condivisione revocata a ${user.name}. Se l'aveva già vista, ` +
-        "cambia la password vera.");
+    if (isObject(item)) {
+      this._say(on ? `Condiviso con ${user.name}: ora vede dove sta.`
+        : `Condivisione tolta a ${user.name}: non vedrà più gli ` +
+          "aggiornamenti.");
+    } else {
+      this._say(on ? `Condivisa con ${user.name}`
+        : `Condivisione revocata a ${user.name}. Se l'aveva già ` +
+          "vista, cambia la password vera.");
+    }
   }
 
   async _deleteItem(item) {
     await this._ws("delete", { item_id: item.id });
     await this._refreshItems();
+    const wasObject = isObject(item);
     this._view = "list"; this._detail = null;
-    this._say("Credenziale eliminata");
+    this._say(wasObject ? "Oggetto eliminato dal vault"
+      : "Credenziale eliminata");
   }
 
   async _changePassword() {
@@ -680,14 +783,17 @@ class KeyVaultPanel extends HTMLElement {
         Imposta nuova password</button>
       </div></div>`;
     else if (this._view === "list") body = this._listHtml();
-    else if (this._view === "detail") body = this._detailHtml();
-    else if (this._view === "edit") body = this._editHtml();
+    else if (this._view === "places") body = this._placesHtml();
+    else if (this._view === "detail") body = isObject(this._detail)
+      ? this._objectDetailHtml() : this._detailHtml();
+    else if (this._view === "edit") body = this._editKind === "object"
+      ? this._objectEditHtml() : this._editHtml();
 
     root.innerHTML = `<style>${KeyVaultPanel._css()}</style>
       <div class="wrap">
         <header><ha-menu-button></ha-menu-button>
           <div class="logo">${logoSvg("kv-grad")}</div>
-          <div class="brand"><b>Key Vault</b><small>Credenziali cifrate</small></div>
+          <div class="brand"><b>Key Vault</b><small>Credenziali e oggetti, cifrati</small></div>
           <div class="header-actions">
           ${(this._privateKey || (this._view === "unlock" && this._hass?.user?.is_admin)) ? `<button class="gear ${this._settingsOpen ? "on" : ""}"
             data-act="toggle-settings" aria-label="Impostazioni" title="Impostazioni">⚙</button>` : ""}
@@ -717,17 +823,174 @@ class KeyVaultPanel extends HTMLElement {
     });
     const search = root.querySelector("#search");
     if (search) search.addEventListener("input", () => {
-      this._search = search.value; this._render();
+      if (this._section === "objects") this._objSearch = search.value;
+      else this._search = search.value;
+      this._render();
       const again = this.shadowRoot.querySelector("#search");
       again.focus(); again.setSelectionRange(again.value.length,
                                              again.value.length);
     });
   }
 
+  _segHtml() {
+    const on = (section) => this._section === section ? "on" : "";
+    return `<div class="seg" role="tablist" aria-label="Sezione del vault">
+      <button class="${on("credentials")}" data-act="seg-credentials"
+        role="tab" aria-selected="${this._section === "credentials"}">
+        Credenziali</button>
+      <button class="${on("objects")}" data-act="seg-objects"
+        role="tab" aria-selected="${this._section === "objects"}">
+        Oggetti</button></div>`;
+  }
+
+  _summaryHtml(items, one, many, sharedOne = "condivisa",
+               sharedMany = "condivise", receivedOne = "ricevuta",
+               receivedMany = "ricevute") {
+    const shared = items.filter(
+      (i) => i.mine && (i.shared_with || []).length).length;
+    const received = items.filter((i) => !i.mine).length;
+    const plural = (n, a, b) => `${n} ${n === 1 ? a : b}`;
+    return `
+      <div class="summary">
+        <div class="shield"><svg viewBox="0 0 24 24" fill="none"
+          stroke="currentColor" stroke-width="2"><path
+          d="M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6z"/><path
+          d="m9 12 2 2 4-4"/></svg></div>
+        <div><b>Vault sbloccato</b>
+          <div class="muted">${plural(items.length, one, many)}
+            · ${plural(shared, sharedOne, sharedMany)}
+            · ${plural(received, receivedOne, receivedMany)}<br>
+            Blocco automatico tra <span class="amber"
+              id="lock-countdown">${this._lockText()}</span></div></div>
+      </div>`;
+  }
+
   _listHtml() {
     if (this._settingsOpen) return this._settingsHtml();
+    const objects = this._section === "objects";
+    const items = this._items.filter(
+      (i) => isObject(i) === objects);
+    return this._segHtml() +
+      this._summaryHtml(items,
+        objects ? "oggetto" : "credenziale",
+        objects ? "oggetti" : "credenziali",
+        objects ? "condiviso" : "condivisa",
+        objects ? "condivisi" : "condivise",
+        objects ? "ricevuto" : "ricevuta",
+        objects ? "ricevuti" : "ricevute") +
+      (objects ? this._objectsHtml() : this._credentialsHtml());
+  }
+
+  // Luoghi in uso (dai payload decifrati) oltre alle scorciatoie.
+  _knownPlaces() {
+    const places = [...DEFAULT_PLACES];
+    for (const item of this._items) {
+      const place = item.payload?.place;
+      if (isObject(item) && place && !places.includes(place))
+        places.push(place);
+    }
+    return places;
+  }
+
+  _sharePills(item) {
+    const sharedNames = (item.shared_with || [])
+      .map((uid) => this._user(uid)?.name).filter(Boolean);
+    const out = [];
+    if (!item.mine)
+      out.push(`<span class="pill p-from">Da ${esc(item.owner_name)}</span>`);
+    else if (sharedNames.length)
+      out.push(`<span class="pill p-shared">Condivis${
+        isObject(item) ? "o" : "a"} con ${esc(sharedNames.join(", "))}</span>`);
+    else if (!(item.pending || []).length)
+      out.push(`<span class="pill p-priv">Privat${
+        isObject(item) ? "o" : "a"}</span>`);
+    if (item.mine && (item.pending || []).length)
+      out.push(`<span class="pill p-wait">Condivisione in attesa</span>`);
+    return out;
+  }
+
+  _objectsHtml() {
+    const q = this._objSearch.toLowerCase();
+    const filterPlaces = ["Tutti",
+      ...this._knownPlaces().filter((place) => place !== "Cucina" ||
+        this._items.some((i) => isObject(i) &&
+          i.payload.place === "Cucina")),
+      "Condivisi con me"];
+    const items = this._items.filter((item) => {
+      if (!isObject(item)) return false;
+      const p = item.payload;
+      const inPlace = this._objPlace === "Tutti" ||
+        (this._objPlace === "Condivisi con me" ? !item.mine
+          : p.place === this._objPlace);
+      return inPlace && (!q ||
+        `${p.title} ${p.place} ${p.detail || ""} ${p.notes || ""}`
+          .toLowerCase().includes(q));
+    });
+    return `
+      <div class="searchrow">
+        <input id="search" placeholder="Cerca oggetto o luogo…"
+          value="${esc(this._objSearch)}">
+        <button class="btn small" data-act="new-object">+ Nuovo</button>
+      </div>
+      <div class="chips">${filterPlaces.map((place) =>
+        `<button class="chip ${place === this._objPlace ? "on" : ""}"
+          data-act="obj-place" data-place="${esc(place)}">
+          ${esc(place)}</button>`).join("")}</div>
+      <div class="places-row">
+        <button class="link" data-act="places">Per luogo ›</button></div>
+      <div class="grid">${items.map((item) => {
+        const p = item.payload;
+        const qty = qtyText(p);
+        return `
+        <article class="cred" data-act="open" data-id="${item.id}">
+          ${placeTileHtml(p.place)}
+          <div class="grow"><div class="name">${esc(p.title)}</div>
+            <div class="sub obj-place">📍 ${esc(p.place)}${
+              p.detail ? ` · ${esc(p.detail)}` : ""}</div>
+            ${qty ? `<div class="sub">Quantità: ${esc(qty)}</div>` : ""}
+            <div class="pills">${this._sharePills(item).join("")}</div></div>
+          <div class="chev">›</div>
+        </article>`;
+      }).join("") ||
+        `<p class="muted">Nessun oggetto qui. Tocca «+ Nuovo» per
+        ricordare dove hai messo qualcosa: armadio, soffitta,
+        cantina… Privato di default, lo vedi solo tu.</p>`}</div>
+      <p class="hint">Tocca un oggetto per vedere dove sta, spostarlo
+      o condividerlo.</p>`;
+  }
+
+  _placesHtml() {
+    const objects = this._items.filter(isObject);
+    return `
+      <button class="link back" data-act="back-list">← Oggetti</button>
+      <h2 class="places-title">Per luogo</h2>
+      <p class="muted">Tutto quello che hai messo via, posto per
+      posto. Tocca un luogo per vedere solo i suoi oggetti.</p>
+      <div class="grid">${this._knownPlaces().map((place) => {
+        const inside = objects.filter((i) => i.payload.place === place);
+        const preview = inside.length
+          ? inside.map((i) => i.payload.title).join(" · ")
+          : "Ancora niente qui";
+        return `
+        <article class="cred" data-act="place-open"
+          data-place="${esc(place)}">
+          ${placeTileHtml(place)}
+          <div class="grow"><div class="name">${esc(place)}</div>
+            <div class="sub">${esc(preview)}</div></div>
+          <span class="pill p-due">${inside.length} ${
+            inside.length === 1 ? "oggetto" : "oggetti"}</span>
+          <div class="chev">›</div>
+        </article>`;
+      }).join("")}</div>
+      <p class="hint">I luoghi sono liberi: armadio, soffitta,
+      cantina, garage… o anche «scatola sotto il letto». Li crei tu,
+      quando ti servono.</p>`;
+  }
+
+  _credentialsHtml() {
     const q = this._search.toLowerCase();
     const items = this._items.filter((item) => {
+      if (isObject(item)) return false;
       const p = item.payload;
       const inCategory = this._category === "Tutte" ||
         (this._category === "Condivise con me" ? !item.mine
@@ -761,24 +1024,7 @@ class KeyVaultPanel extends HTMLElement {
       out.push(expiryPill(p));
       return out.join("");
     };
-    const total = this._items.length;
-    const shared = this._items.filter(
-      (i) => i.mine && (i.shared_with || []).length).length;
-    const received = this._items.filter((i) => !i.mine).length;
-    const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
     return `
-      <div class="summary">
-        <div class="shield"><svg viewBox="0 0 24 24" fill="none"
-          stroke="currentColor" stroke-width="2"><path
-          d="M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6z"/><path
-          d="m9 12 2 2 4-4"/></svg></div>
-        <div><b>Vault sbloccato</b>
-          <div class="muted">${plural(total, "credenziale", "credenziali")}
-            · ${plural(shared, "condivisa", "condivise")}
-            · ${plural(received, "ricevuta", "ricevute")}<br>
-            Blocco automatico tra <span class="amber"
-              id="lock-countdown">${this._lockText()}</span></div></div>
-      </div>
       <div class="searchrow">
         <input id="search" placeholder="Cerca credenziale…"
           value="${esc(this._search)}">
@@ -854,7 +1100,6 @@ class KeyVaultPanel extends HTMLElement {
     if (!item) return `<p class="muted">Credenziale non trovata.</p>`;
     const p = item.payload;
     const show = Date.now() < this._showSecretUntil;
-    const others = this._others();
     const sharedNames = (item.shared_with || [])
       .map((uid) => this._user(uid)?.name).filter(Boolean);
     const pills = [];
@@ -900,27 +1145,125 @@ class KeyVaultPanel extends HTMLElement {
           ${p.notes ? `<label>Note sicure<textarea readonly rows="3">${esc(p.notes)}</textarea></label>` : ""}
           ${p.expires ? `<p class="muted">Scadenza: ${esc(p.expires)}</p>` : ""}
         </div>
-        ${item.mine ? `<div class="box"><h3>Condivisione</h3>
-          <p class="muted">Solo chi scegli può vedere questa credenziale.
-          Revocando chiudi l'accesso futuro: se l'ha già vista, cambia
-          la password vera.</p>
-          ${others.map((user) => {
-            const on = item.shared_with.includes(user.id) ||
-              (item.pending || []).includes(user.id);
-            const pending = (item.pending || []).includes(user.id);
-            return `<div class="share-row">
-              ${avatarHtml(user.name)}
-              <div class="grow"><b>${esc(user.name)}</b><br><small class="muted">
-                ${pending ? "In attesa: non ha ancora attivato il vault"
-                  : on ? "Può vedere e copiare" : "Nessun accesso"}
-              </small></div>
-              <button class="switch ${on ? "on" : ""}" data-act="share"
-                data-user="${user.id}" data-on="${on ? "0" : "1"}"
-                aria-label="Condividi con ${esc(user.name)}"></button>
-            </div>`;
-          }).join("") || `<p class="muted">Nessun altro utente.</p>`}
-          <button class="btn danger" data-act="delete">
-            Elimina credenziale</button></div>` : ""}
+        ${item.mine ? this._shareBoxHtml(item) : ""}
+      </div>`;
+  }
+
+  _shareBoxHtml(item) {
+    const object = isObject(item);
+    const others = this._others();
+    return `<div class="box"><h3>Condivisione</h3>
+      <p class="muted">${object
+        ? "Si condivide un oggetto alla volta. Se togli la " +
+          "condivisione, l'accesso futuro si chiude subito: la " +
+          "persona non vedrà più gli aggiornamenti."
+        : "Solo chi scegli può vedere questa credenziale. " +
+          "Revocando chiudi l'accesso futuro: se l'ha già vista, " +
+          "cambia la password vera."}</p>
+      ${others.map((user) => {
+        const on = item.shared_with.includes(user.id) ||
+          (item.pending || []).includes(user.id);
+        const pending = (item.pending || []).includes(user.id);
+        return `<div class="share-row">
+          ${avatarHtml(user.name)}
+          <div class="grow"><b>${esc(user.name)}</b><br><small class="muted">
+            ${pending ? "In attesa: non ha ancora attivato il vault"
+              : on ? (object ? "Vede dove sta questo oggetto"
+                : "Può vedere e copiare")
+              : (object ? "Non lo vede" : "Nessun accesso")}
+          </small></div>
+          <button class="switch ${on ? "on" : ""}" data-act="share"
+            data-user="${user.id}" data-on="${on ? "0" : "1"}"
+            aria-label="Condividi con ${esc(user.name)}"></button>
+        </div>`;
+      }).join("") || `<p class="muted">Nessun altro utente.</p>`}
+      ${object ? "" : `<button class="btn danger" data-act="delete">
+        Elimina credenziale</button>`}</div>`;
+  }
+
+  _objectDetailHtml() {
+    const item = this._detail;
+    if (!item) return `<p class="muted">Oggetto non trovato.</p>`;
+    const p = item.payload;
+    const qty = qtyText(p);
+    const foundToday = p.found_at &&
+      new Date(p.found_at).toDateString() === new Date().toDateString();
+    return `
+      <button class="link back" data-act="back-list">← Oggetti</button>
+      <div class="detail-head">${placeTileHtml(p.place, true)}
+        <div><h2>${esc(p.title)}</h2>
+        <div class="muted">${qty ? `${esc(qty)} · ` : ""}${item.mine
+          ? "lo vedi solo tu, finché non lo condividi"
+          : `condiviso con te da ${esc(item.owner_name)} · sola lettura`}
+          </div>
+        <div class="pills">${this._sharePills(item).join("")}</div>
+        </div></div>
+      <div class="placebox">
+        <div class="where">📍 ${esc(p.place)}</div>
+        ${p.detail ? `<div class="place-detail">${esc(p.detail)}</div>` : ""}
+        <div class="place-upd">${updatedText(item)}${
+          p.found_at ? ` · ritrovato il ${new Date(p.found_at)
+            .toLocaleDateString("it-IT",
+              { day: "numeric", month: "long" })}` : ""}</div>
+      </div>
+      ${p.notes ? `<div class="box"><h3>Note</h3>
+        <p class="obj-notes">${esc(p.notes)}</p></div>` : ""}
+      ${item.mine ? `<div class="row-btns obj-actions">
+        <button class="btn grad grow-btn" data-act="edit">
+          Sposta / Modifica</button>
+        <button class="btn ghost grow-btn ${foundToday ? "found" : ""}"
+          data-act="found">${foundToday ? "✓ Ritrovato"
+            : "✓ Segna ritrovato"}</button>
+      </div>
+      <div class="detail">${this._shareBoxHtml(item)}</div>
+      <button class="btn danger obj-delete" data-act="delete">
+        Elimina oggetto</button>` : ""}`;
+  }
+
+  _objectEditHtml() {
+    const p = this._detail?.payload || {};
+    const places = this._knownPlaces();
+    const chips = [...places, "Altro…"];
+    return `
+      <button class="link back" data-act="back-list">← Oggetti</button>
+      <div class="box form-card">
+        <h3>${this._detail?.id ? "Sposta / Modifica" : "Nuovo oggetto"}</h3>
+        <p class="muted">Scrivi cosa hai messo via e dove. La
+        prossima volta lo ritrovi in due tocchi.</p>
+        <label>Oggetto <input id="obj-title" value="${esc(p.title || "")}"
+          placeholder="Es. Decorazioni di Natale"></label>
+        <label>Dove sta?</label>
+        <div class="chips cat-chips">${chips.map((place) =>
+          `<button class="chip ${
+            (!this._customPlace && place === this._editPlace) ||
+            (this._customPlace && place === "Altro…") ? "on" : ""}"
+            data-act="pick-place" data-place="${esc(place)}">
+            ${esc(place)}</button>`).join("")}</div>
+        ${this._customPlace ? `<label>Luogo nuovo
+          <input id="obj-place-custom" placeholder="Es. scatola sotto il letto"></label>` : ""}
+        <label>Dettaglio del posto <input id="obj-detail"
+          value="${esc(p.detail || "")}"
+          placeholder="Es. scaffale in fondo, scatoloni rossi"></label>
+        <label>Quantità</label>
+        <div class="qty-row">
+          <button class="btn small ghost qty-btn" data-act="qty-minus"
+            aria-label="Diminuisci quantità">−</button>
+          <b>${this._editQty}</b>
+          <button class="btn small ghost qty-btn" data-act="qty-plus"
+            aria-label="Aumenta quantità">+</button>
+          <input id="obj-qty-label" value="${esc(p.quantity_label || "")}"
+            placeholder="pezzi, scatoloni, bottiglie… (facoltativo)">
+        </div>
+        <label>Note (facoltative) <textarea id="obj-notes" rows="3"
+          placeholder="Qualcosa da ricordare quando lo cercherai…">${esc(p.notes || "")}</textarea></label>
+        <div class="row-btns save-row">
+          <button class="btn grad grow-btn" data-act="save-object">
+            🔒 Salva cifrato</button>
+          <button class="btn ghost grow-btn" data-act="back-list">
+            Annulla</button>
+        </div>
+        <p class="hint">I luoghi che usi diventano scorciatoie qui
+        sopra, così non devi riscriverli ogni volta.</p>
       </div>`;
   }
 
@@ -975,10 +1318,33 @@ class KeyVaultPanel extends HTMLElement {
       else if (act === "recover") await this._recover();
       else if (act === "lock") { this._lock(); return; }
       else if (act === "toggle-settings") this._settingsOpen = !this._settingsOpen;
-      else if (act === "new") {
+      else if (act === "seg-credentials") this._section = "credentials";
+      else if (act === "seg-objects") this._section = "objects";
+      else if (act === "obj-place") this._objPlace = el.dataset.place;
+      else if (act === "places") this._view = "places";
+      else if (act === "place-open") {
+        this._objPlace = el.dataset.place; this._objSearch = "";
+        this._section = "objects"; this._view = "list";
+      } else if (act === "new") {
         this._detail = null; this._editCategory = "Casa";
+        this._editKind = "credential"; this._view = "edit";
+      } else if (act === "new-object") {
+        this._detail = null; this._editKind = "object";
+        this._editPlace = this._objPlace !== "Tutti" &&
+          this._objPlace !== "Condivisi con me"
+          ? this._objPlace : "Soffitta";
+        this._customPlace = false; this._editQty = 1;
         this._view = "edit";
-      } else if (act === "pick-category") {
+      } else if (act === "pick-place") {
+        if (el.dataset.place === "Altro…") this._customPlace = true;
+        else {
+          this._editPlace = el.dataset.place;
+          this._customPlace = false;
+        }
+      } else if (act === "qty-minus")
+        this._editQty = Math.max(1, this._editQty - 1);
+      else if (act === "qty-plus")
+        this._editQty = Math.min(99, this._editQty + 1); else if (act === "pick-category") {
         // Valore nel campo nascosto (snapshot lo conserva) e nello state.
         this._editCategory = el.dataset.cat;
         const field = this.shadowRoot.querySelector("#item-category");
@@ -991,10 +1357,20 @@ class KeyVaultPanel extends HTMLElement {
       } else if (act === "back-list") {
         this._view = "list"; this._detail = null; this._setupDraft = null;
       } else if (act === "edit") {
-        this._editCategory = this._detail?.payload?.category || "Altro";
+        if (isObject(this._detail)) {
+          this._editKind = "object";
+          this._editPlace = this._detail.payload.place;
+          this._customPlace = false;
+          this._editQty = Number(this._detail.payload.quantity) || 1;
+        } else {
+          this._editKind = "credential";
+          this._editCategory = this._detail?.payload?.category || "Altro";
+        }
         this._view = "edit";
       }
       else if (act === "save") await this._saveItem();
+      else if (act === "save-object") await this._saveObject();
+      else if (act === "found") { await this._markFound(this._detail); return; }
       else if (act === "generate") { this._generatePassword(); return; }
       else if (act === "show") {
         this._showSecretUntil = Date.now() + 15000;
@@ -1008,7 +1384,9 @@ class KeyVaultPanel extends HTMLElement {
         await this._toggleShare(this._detail, user, el.dataset.on === "1");
         return;
       } else if (act === "delete") {
-        if (confirm("Eliminare questa credenziale per tutti?"))
+        if (confirm(isObject(this._detail)
+          ? "Eliminare questo oggetto per tutti?"
+          : "Eliminare questa credenziale per tutti?"))
           await this._deleteItem(this._detail);
         return;
       } else if (act === "change-password") await this._changePassword();
@@ -1153,6 +1531,44 @@ class KeyVaultPanel extends HTMLElement {
     .t-pin{background:#3d2c08;color:#ffb020}
     .t-lavoro{background:#12314d;color:#7dd3fc}
     .t-altro{background:#3d1a2e;color:#f9a8d4}
+    .seg{display:grid;grid-template-columns:1fr 1fr;gap:4px;
+      margin-top:14px;background:#0e1620;border:1px solid #243243;
+      border-radius:999px;padding:4px}
+    .seg button{border:0;border-radius:999px;background:transparent;
+      color:#9fb0c0;padding:9px 6px;font:inherit;font-size:14.5px;
+      font-weight:800;cursor:pointer}
+    .seg button.on{background:linear-gradient(90deg,#0091c9,#673ab7);
+      color:#fff;box-shadow:0 4px 14px rgba(0,145,201,.35)}
+    .t-place-armadio{background:#3d2c08;color:#ffb020}
+    .t-place-soffitta{background:#2a1e4d;color:#a78bfa}
+    .t-place-cantina{background:#3d1a1a;color:#fca5a5}
+    .t-place-garage{background:#0d2f42;color:#4cc3e8}
+    .t-place-studio{background:#0f3325;color:#4ade80}
+    .t-place-cucina{background:#3d2410;color:#fdba74}
+    .obj-place{color:#35c4f3 !important;white-space:normal !important}
+    .places-row{display:flex;justify-content:flex-end;margin-top:2px}
+    .places-title{margin:4px 0 2px;font-size:21px}
+    .hint{color:#71869c;font-size:12.5px;line-height:1.5;
+      margin:14px 4px 0}
+    .placebox{border:1px solid rgba(53,196,243,.45);border-radius:19px;
+      padding:15px 16px;margin-top:14px;
+      background:linear-gradient(135deg,rgba(0,145,201,.20),
+        rgba(103,58,183,.16))}
+    .placebox .where{font-size:20px;font-weight:850}
+    .place-detail{color:#c9d8e6;font-size:14px;margin-top:4px;
+      line-height:1.45}
+    .place-upd{color:#9fb0c0;font-size:12.5px;margin-top:9px}
+    .obj-notes{margin:6px 0 2px;font-size:14.5px;line-height:1.55;
+      color:#dbe7f2;white-space:pre-wrap}
+    .obj-actions .grow-btn{flex:1;width:auto;margin-top:0}
+    .obj-actions .found{border-color:rgba(76,217,141,.55);
+      color:#6fe3a5}
+    .obj-delete{max-width:320px;margin:16px auto 0;display:block}
+    .qty-row{display:flex;align-items:center;gap:12px;margin-top:6px}
+    .qty-row b{font-size:18px;min-width:26px;text-align:center}
+    .qty-row input{flex:1;margin-top:0;min-width:0}
+    .qty-btn{width:42px;height:42px;border-radius:13px;font-size:20px;
+      padding:0;flex:none}
     .cred .grow,.share-row .grow{flex:1;min-width:0}
     .cred .name{font-weight:850}
     .cred .sub{color:#9fb0c0;font-size:13px;margin-top:1px;
@@ -1197,6 +1613,6 @@ class KeyVaultPanel extends HTMLElement {
       .wrap{padding:12px 12px 40px}}`;
   }
 }
-const PANEL_TAG = "key-vault-panel-0-1-8";
+const PANEL_TAG = "key-vault-panel-0-1-9";
 if (!customElements.get(PANEL_TAG))
   customElements.define(PANEL_TAG, KeyVaultPanel);

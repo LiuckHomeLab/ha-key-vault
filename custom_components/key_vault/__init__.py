@@ -1,8 +1,8 @@
-"""Key Vault: password e PIN privati per utente, cifrati nel browser.
+"""Key Vault: password, PIN e oggetti privati per utente, cifrati.
 
 Pannello per utente (non solo admin): ognuno crea il proprio codice al
-primo accesso, vede solo le sue credenziali, può condividere una singola
-credenziale con un altro utente e revocarla. Home Assistant conserva solo
+primo accesso, vede solo le sue credenziali e i suoi oggetti (dove ha messo le
+cose), può condividere una singola voce con un altro utente e revocarla. Home Assistant conserva solo
 dati cifrati; recupero con link via email + chiave scaricabile.
 """
 

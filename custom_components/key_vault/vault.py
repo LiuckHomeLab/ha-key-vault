@@ -6,7 +6,8 @@ scaricabile, che HA non conserva, e con la copia di recupero
 amministratore, il cui segreto HA conserva cifrato con una chiave
 master separata: serve perché l'admin possa forzare via email la
 creazione di una nuova password sullo stesso vault, senza azzerarlo) e
-credenziali cifrate nel browser. Ogni credenziale ha una chiave propria,
+voci cifrate nel browser (credenziali e oggetti: il tipo sta dentro
+il payload cifrato, il server non lo distingue). Ogni voce ha una chiave propria,
 cifrata per il proprietario e per ciascun destinatario della condivisione.
 """
 
@@ -153,7 +154,7 @@ class VaultData:
             })
         return out
 
-    # --- credenziali ------------------------------------------------------
+    # --- voci: credenziali e oggetti ------------------------------------
     def _validate_wrapped_keys(self, owner_id: str, wrapped: dict) -> dict:
         if not isinstance(wrapped, dict) or owner_id not in wrapped:
             raise VaultError("Chiave del proprietario mancante")
@@ -181,7 +182,7 @@ class VaultData:
         if not existing and sum(
                 1 for i in self.items.values()
                 if i["owner_id"] == user_id) >= MAX_ITEMS_PER_USER:
-            raise VaultError("Limite credenziali raggiunto")
+            raise VaultError("Limite voci raggiunto")
         pending = [uid for uid in (payload.get("pending") or [])
                    if uid != user_id]
         record = {
@@ -203,7 +204,7 @@ class VaultData:
         self._require_active(user_id)
         record = self.items.get(payload.get("item_id") or "")
         if not record:
-            raise VaultError("Credenziale non trovata")
+            raise VaultError("Voce non trovata")
         if record["owner_id"] != user_id:
             raise VaultError("Solo il proprietario può condividere o revocare")
         record["wrapped_keys"] = self._validate_wrapped_keys(
@@ -217,7 +218,7 @@ class VaultData:
         self._require_active(user_id)
         record = self.items.get(item_id)
         if not record:
-            raise VaultError("Credenziale non trovata")
+            raise VaultError("Voce non trovata")
         if record["owner_id"] != user_id:
             raise VaultError("Solo il proprietario può eliminare")
         del self.items[item_id]

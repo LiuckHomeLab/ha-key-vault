@@ -1,4 +1,4 @@
-// Key Vault Panel v0.1.13
+// Key Vault Panel v0.1.14
 // Cifratura nel browser: codice utente -> PBKDF2 -> chiave privata RSA
 // cifrata; ogni credenziale ha una chiave AES propria, cifrata per il
 // proprietario e per chi riceve la condivisione. HA conserva solo cifrato.
@@ -1516,18 +1516,11 @@ class KeyVaultPanel extends HTMLElement {
     return `
     *{box-sizing:border-box}
     :host{display:block;min-height:100%;color-scheme:dark;
-      background:#0b0f14;color:#f4f7fa;
+      background:#101112;color:#F5F5F5;
       font-family:Inter,system-ui,-apple-system,"Segoe UI",Roboto,
         var(--paper-font-body1_-_font-family,sans-serif)}
     .wrap{max-width:980px;margin:auto;padding:16px 16px 44px;
       position:relative}
-    .wrap::before{content:"";position:absolute;inset:0 0 auto 0;
-      height:220px;pointer-events:none;
-      background:radial-gradient(520px 220px at 16% -50px,
-        rgba(0,145,201,.34),transparent 65%),
-        radial-gradient(520px 220px at 88% -50px,
-        rgba(103,58,183,.34),transparent 65%)}
-    .wrap>*{position:relative}
     header{display:flex;align-items:center;gap:10px;margin-bottom:6px}
     ha-menu-button{color:#fff;flex:none}
     .logo{width:44px;height:44px;flex:none;border-radius:13px;
@@ -1537,76 +1530,76 @@ class KeyVaultPanel extends HTMLElement {
     .brand{min-width:0;flex:1}
     .brand b{font-size:21px;white-space:nowrap;overflow:hidden;
       text-overflow:ellipsis;display:block}
-    .brand small{color:#9fb0c0;font-size:12.5px;display:block}
+    .brand small{color:#A8ADB3;font-size:12.5px;display:block}
     .header-actions{display:flex;gap:8px;align-items:center;flex:none}
     .gear{width:42px;height:42px;flex:none;border-radius:50%;
-      border:1px solid #2b3a4a;background:#1b2633;color:#cbd8e5;
+      border:1px solid rgba(255,255,255,.09);background:#232527;color:#A8ADB3;
       font-size:19px;cursor:pointer;padding:0;line-height:1}
-    .gear.on{border-color:#ffb020;color:#ffb020}
-    .btn{border:0;border-radius:999px;padding:11px 16px;background:#ffb020;
-      color:#201400;font:inherit;font-weight:850;cursor:pointer;
-      box-shadow:0 6px 20px rgba(255,176,32,.22);width:100%;margin-top:14px}
-    .btn.grad{background:linear-gradient(90deg,#0091c9,#673ab7);color:#fff;
-      box-shadow:0 6px 20px rgba(0,145,201,.28)}
-    .btn.ghost{background:#1b2633;color:#fff;border:1px solid #2b3a4a;
+    .gear.on{border-color:#F5F5F5;color:#F5F5F5}
+    .btn{border:0;border-radius:14px;padding:11px 16px;background:linear-gradient(120deg,#1F4E5F,#2F4F74 55%,#4B3F6E);
+      color:#fff;font:inherit;font-weight:850;cursor:pointer;
+      box-shadow:0 6px 20px rgba(0,0,0,.35);width:100%;margin-top:14px}
+    .btn.grad{background:linear-gradient(120deg,#1F4E5F,#2F4F74 55%,#4B3F6E);color:#fff;
+      box-shadow:0 6px 20px rgba(0,0,0,.35)}
+    .btn.ghost{background:#232527;color:#F5F5F5;border:1px solid rgba(255,255,255,.09);
       box-shadow:none}
     .btn.small{width:auto;padding:9px 14px;margin-top:0;font-size:14px}
     .btn.with-icon{display:flex;align-items:center;justify-content:center;
       gap:9px}
-    .btn.with-icon svg{width:22px;height:22px;flex:none;color:#4cc3e8}
-    .btn.fingerprint-only{padding:10px 16px}
+    .btn.with-icon svg{width:22px;height:22px;flex:none;color:#6FA8BB}
+    .btn.fingerprint-only{padding:10px 16px;background:linear-gradient(145deg,rgba(31,78,95,.45),rgba(75,63,110,.4));border:1px solid rgba(111,168,187,.5);color:#CFE6EE;box-shadow:none}
     .btn.fingerprint-only svg{width:40px;height:40px}
     .btn.danger{width:100%;margin-top:14px;background:transparent;
-      color:#ff8a8a;border:1px solid #5a2b2b;box-shadow:none}
-    .link{background:none;border:0;color:#4cc3e8;cursor:pointer;
+      color:#F87171;border:1px solid rgba(248,113,113,.35);box-shadow:none}
+    .link{background:none;border:0;color:#F5F5F5;text-decoration:underline;text-underline-offset:3px;cursor:pointer;
       font:inherit;font-size:14px;font-weight:750;padding:8px 0}
     .link.back{margin-top:8px}
     .center-link{text-align:center;margin:8px 0 0}
-    .muted{color:#9fb0c0;font-size:13.5px;line-height:1.5}
-    .amber{color:#ffb86b;font-weight:850}
+    .muted{color:#A8ADB3;font-size:13.5px;line-height:1.5}
+    .amber{color:#FBBF24;font-weight:850}
     .center{max-width:520px;margin:10px auto}
     .center h2{text-align:center;margin:0 0 8px;font-size:22px}
     .center>.muted{text-align:center}
     .biglogo{width:84px;height:84px;margin:26px auto 14px;
       border-radius:24px;background:#f4f6f8;display:grid;place-items:center;
-      box-shadow:0 0 0 10px rgba(0,145,201,.10),0 18px 40px rgba(0,0,0,.45)}
+      box-shadow:0 18px 40px rgba(0,0,0,.45)}
     .biglogo svg{width:64px;height:64px;display:block}
-    .keybox{background:#171208;border:1px solid #4a3a16;border-radius:15px;
+    .keybox{background:rgba(251,191,36,.07);border:1px solid rgba(251,191,36,.35);border-radius:14px;
       padding:13px;margin-top:14px;font-family:ui-monospace,Menlo,monospace;
-      font-size:13.5px;color:#ffd166;word-break:break-all;line-height:1.6;
+      font-size:13.5px;color:#FBBF24;word-break:break-all;line-height:1.6;
       text-align:left}
     .check{display:flex;gap:10px;align-items:flex-start;margin-top:16px;
       font-size:14px;line-height:1.45;text-transform:none;
-      letter-spacing:0;color:#f4f7fa;font-weight:600;cursor:pointer}
+      letter-spacing:0;color:#F5F5F5;font-weight:600;cursor:pointer}
     .check input{width:20px;height:20px;flex:none;margin:1px 0 0;
-      accent-color:#ffb020}
+      accent-color:#2F5F73}
     .center-btns{justify-content:center}
-    .box{background:#141d28;border:1px solid #243243;border-radius:20px;
+    .box{background:#1B1C1E;border:1px solid rgba(255,255,255,.09);border-radius:18px;
       padding:16px;margin-top:14px;box-shadow:0 10px 28px rgba(0,0,0,.32)}
     .box h3{margin:0 0 4px;font-size:17px}
-    .form-card{border-radius:22px;text-align:left}
+    .form-card{border-radius:18px;text-align:left}
     label{display:block;font-size:11.5px;letter-spacing:.07em;
-      text-transform:uppercase;color:#91a5ba;font-weight:850;
+      text-transform:uppercase;color:#7D838A;font-weight:850;
       margin:14px 0 6px}
     label.first{margin-top:2px}
-    input,select,textarea{width:100%;background:#0e1621;
-      border:1px solid #2a3a4f;color:#fff;border-radius:13px;
+    input,select,textarea{width:100%;background:#141516;
+      border:1px solid rgba(255,255,255,.09);color:#F5F5F5;border-radius:12px;
       padding:11px 12px;font:inherit;font-size:15px;margin-top:6px;
       font-weight:400;text-transform:none;letter-spacing:normal;
       text-align:left}
     label input,label select,label textarea{margin-top:6px}
-    input:focus,select:focus,textarea:focus{outline:2px solid
-      rgba(0,145,201,.65);border-color:#0091c9}
-    input::placeholder,textarea::placeholder{color:#5f748c}
+    input:focus,select:focus,textarea:focus{outline:none;
+      border-color:#4A7D8F}
+    input::placeholder,textarea::placeholder{color:#7D838A}
     .secret-row{display:flex;gap:8px;align-items:center}
     .secret-row input{flex:1;margin-top:0}
     .summary{display:flex;gap:12px;align-items:center;
-      background:linear-gradient(120deg,#12283d,#1d1a3d);
-      border:1px solid #2a3a5f;border-radius:20px;padding:14px;
+      background:#1B1C1E;
+      border:1px solid rgba(255,255,255,.09);border-radius:18px;padding:14px;
       margin-top:14px;box-shadow:0 10px 28px rgba(0,0,0,.32)}
     .summary .shield{width:46px;height:46px;flex:none;border-radius:14px;
-      background:linear-gradient(135deg,#0091c9,#673ab7);
-      display:grid;place-items:center;color:#fff}
+      background:#232527;
+      display:grid;place-items:center;color:#6FA8BB}
     .summary .shield svg{width:25px;height:25px}
     .summary b{font-size:16px}
     .summary .muted{margin-top:2px}
@@ -1614,14 +1607,14 @@ class KeyVaultPanel extends HTMLElement {
     .searchrow input{flex:1;border-radius:999px;margin-top:0;min-width:0}
     .chips{display:flex;gap:7px;flex-wrap:wrap;margin-top:12px}
     .cat-chips{margin-top:0}
-    .chip{border:0;border-radius:999px;padding:7px 12px;background:#1e2a39;
-      color:#cbd8e5;font:inherit;font-size:13.5px;font-weight:750;
+    .chip{border:0;border-radius:999px;padding:7px 12px;background:#232527;
+      color:#A8ADB3;font:inherit;font-size:13.5px;font-weight:750;
       cursor:pointer}
-    .chip.on{background:#ffb020;color:#201400}
+    .chip.on{background:#F5F5F5;color:#111}
     .grid,.detail{display:grid;grid-template-columns:1fr 1fr;gap:12px;
       margin-top:4px}
-    .cred{display:flex;gap:12px;align-items:center;background:#141d28;
-      border:1px solid #243243;border-radius:18px;padding:13px 14px;
+    .cred{display:flex;gap:12px;align-items:center;background:#1B1C1E;
+      border:1px solid rgba(255,255,255,.09);border-radius:18px;padding:13px 14px;
       margin-top:10px;box-shadow:0 8px 22px rgba(0,0,0,.28);cursor:pointer}
     .grid .cred{margin-top:0}
     .tile{width:44px;height:44px;flex:none;border-radius:13px;
@@ -1629,44 +1622,43 @@ class KeyVaultPanel extends HTMLElement {
     .tile svg{width:23px;height:23px}
     .tile.big-tile{width:50px;height:50px;border-radius:15px}
     .tile.big-tile svg{width:26px;height:26px}
-    .t-casa{background:#0d2f42;color:#4cc3e8}
-    .t-banca{background:#0f3325;color:#4ade80}
-    .t-web{background:#2a1e4d;color:#a78bfa}
-    .t-pin{background:#3d2c08;color:#ffb020}
-    .t-lavoro{background:#12314d;color:#7dd3fc}
-    .t-altro{background:#3d1a2e;color:#f9a8d4}
+    .t-casa{background:#232527;color:#A8ADB3}
+    .t-banca{background:#232527;color:#A8ADB3}
+    .t-web{background:#232527;color:#A8ADB3}
+    .t-pin{background:#232527;color:#A8ADB3}
+    .t-lavoro{background:#232527;color:#A8ADB3}
+    .t-altro{background:#232527;color:#A8ADB3}
     .seg{display:grid;grid-template-columns:1fr 1fr;gap:4px;
-      margin-top:14px;background:#0e1620;border:1px solid #243243;
+      margin-top:14px;background:#141516;border:1px solid rgba(255,255,255,.09);
       border-radius:999px;padding:4px}
     .seg button{border:0;border-radius:999px;background:transparent;
-      color:#9fb0c0;padding:9px 6px;font:inherit;font-size:14.5px;
+      color:#A8ADB3;padding:9px 6px;font:inherit;font-size:14.5px;
       font-weight:800;cursor:pointer}
-    .seg button.on{background:linear-gradient(90deg,#0091c9,#673ab7);
-      color:#fff;box-shadow:0 4px 14px rgba(0,145,201,.35)}
-    .t-place-armadio{background:#3d2c08;color:#ffb020}
-    .t-place-soffitta{background:#2a1e4d;color:#a78bfa}
-    .t-place-cantina{background:#3d1a1a;color:#fca5a5}
-    .t-place-garage{background:#0d2f42;color:#4cc3e8}
-    .t-place-studio{background:#0f3325;color:#4ade80}
-    .t-place-cucina{background:#3d2410;color:#fdba74}
-    .obj-place{color:#35c4f3 !important;white-space:normal !important}
+    .seg button.on{background:#F5F5F5;
+      color:#111;box-shadow:none}
+    .t-place-armadio{background:#232527;color:#A8ADB3}
+    .t-place-soffitta{background:#232527;color:#A8ADB3}
+    .t-place-cantina{background:#232527;color:#A8ADB3}
+    .t-place-garage{background:#232527;color:#A8ADB3}
+    .t-place-studio{background:#232527;color:#A8ADB3}
+    .t-place-cucina{background:#232527;color:#A8ADB3}
+    .obj-place{color:#A8ADB3 !important;white-space:normal !important}
     .places-row{display:flex;justify-content:flex-end;margin-top:2px}
     .places-title{margin:4px 0 2px;font-size:21px}
-    .hint{color:#71869c;font-size:12.5px;line-height:1.5;
+    .hint{color:#7D838A;font-size:12.5px;line-height:1.5;
       margin:14px 4px 0}
-    .placebox{border:1px solid rgba(53,196,243,.45);border-radius:19px;
+    .placebox{border:1px solid rgba(255,255,255,.09);border-radius:18px;
       padding:15px 16px;margin-top:14px;
-      background:linear-gradient(135deg,rgba(0,145,201,.20),
-        rgba(103,58,183,.16))}
+      background:#1B1C1E}
     .placebox .where{font-size:20px;font-weight:850}
-    .place-detail{color:#c9d8e6;font-size:14px;margin-top:4px;
+    .place-detail{color:#F5F5F5;font-size:14px;margin-top:4px;
       line-height:1.45}
-    .place-upd{color:#9fb0c0;font-size:12.5px;margin-top:9px}
+    .place-upd{color:#A8ADB3;font-size:12.5px;margin-top:9px}
     .obj-notes{margin:6px 0 2px;font-size:14.5px;line-height:1.55;
-      color:#dbe7f2;white-space:pre-wrap}
+      color:#F5F5F5;white-space:pre-wrap}
     .obj-actions .grow-btn{flex:1;width:auto;margin-top:0}
-    .obj-actions .found{border-color:rgba(76,217,141,.55);
-      color:#6fe3a5}
+    .obj-actions .found{border-color:rgba(52,211,153,.35);
+      color:#34D399}
     .obj-delete{max-width:320px;margin:16px auto 0;display:block}
     .qty-row{display:flex;align-items:center;gap:12px;margin-top:6px}
     .qty-row b{font-size:18px;min-width:26px;text-align:center}
@@ -1675,41 +1667,41 @@ class KeyVaultPanel extends HTMLElement {
       padding:0;flex:none}
     .cred .grow,.share-row .grow{flex:1;min-width:0}
     .cred .name{font-weight:850}
-    .cred .sub{color:#9fb0c0;font-size:13px;margin-top:1px;
+    .cred .sub{color:#A8ADB3;font-size:13px;margin-top:1px;
       white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
     .pills{display:flex;gap:6px;flex-wrap:wrap;margin-top:7px}
     .pill{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;
       font-weight:850;padding:4px 9px;border-radius:999px;white-space:nowrap}
-    .p-priv{background:#26344a;color:#b9c9dc}
-    .p-shared{background:#34245c;color:#c4b5fd}
-    .p-from{background:#4a2b10;color:#ffb86b}
-    .p-wait{background:#4a3a10;color:#ffd166}
-    .p-due{background:#4a2b10;color:#ffb86b}
-    .cred .chev{color:#5f748c;font-size:18px;flex:none}
+    .p-priv{background:#232527;color:#A8ADB3}
+    .p-shared{background:#232527;color:#A8ADB3}
+    .p-from{background:rgba(251,191,36,.14);color:#FBBF24}
+    .p-wait{background:rgba(251,191,36,.14);color:#FBBF24}
+    .p-due{background:rgba(251,191,36,.14);color:#FBBF24}
+    .cred .chev{color:#7D838A;font-size:18px;flex:none}
     .detail-head{display:flex;gap:12px;align-items:center;margin-top:8px}
     .detail-head h2{margin:0;font-size:21px}
     .detail .box{margin-top:14px}
     .row-btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
     .save-row .grow-btn{flex:1;width:auto;margin-top:0}
     .share-row{display:flex;align-items:center;gap:11px;padding:11px 0;
-      border-top:1px solid #243243}
+      border-top:1px solid rgba(255,255,255,.09)}
     .share-row:first-of-type{border-top:0}
     .avatar{width:38px;height:38px;flex:none;border-radius:50%;
       display:grid;place-items:center;font-weight:900;color:#fff}
-    .av-a{background:linear-gradient(135deg,#0091c9,#673ab7)}
-    .av-o{background:linear-gradient(135deg,#f59e0b,#ea580c)}
-    .share-row small{color:#9fb0c0}
-    .switch{width:50px;height:29px;border-radius:99px;background:#2b3a4a;
+    .av-a{background:#2F5F73}
+    .av-o{background:#3A3D40}
+    .share-row small{color:#A8ADB3}
+    .switch{width:50px;height:29px;border-radius:99px;background:#3A3D40;
       position:relative;flex:none;cursor:pointer;border:0;padding:0}
     .switch::after{content:"";position:absolute;top:3px;left:3px;
-      width:23px;height:23px;border-radius:50%;background:#cbd8e5;
+      width:23px;height:23px;border-radius:50%;background:#A8ADB3;
       transition:.15s}
-    .switch.on{background:#22c55e}
+    .switch.on{background:#2F5F73}
     .switch.on::after{left:24px;background:#fff}
-    .error{background:rgba(239,68,68,.13);border:1px solid #ef4444;
-      color:#fecaca;border-radius:14px;padding:12px 14px;margin-top:14px}
+    .error{background:rgba(248,113,113,.14);border:1px solid rgba(248,113,113,.35);
+      color:#F87171;border-radius:14px;padding:12px 14px;margin-top:14px}
     .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);
-      background:#052e16;color:#dcfce7;border:1px solid #22c55e;
+      background:#232527;color:#F5F5F5;border:1px solid rgba(255,255,255,.09);
       padding:12px 16px;border-radius:999px;font-weight:700;max-width:92vw;
       text-align:center;z-index:10;box-shadow:0 12px 32px rgba(0,0,0,.45)}
     @media(max-width:700px){.grid,.detail{grid-template-columns:1fr}
@@ -1717,6 +1709,6 @@ class KeyVaultPanel extends HTMLElement {
       .wrap{padding:12px 12px 40px}}`;
   }
 }
-const PANEL_TAG = "key-vault-panel-0-1-13";
+const PANEL_TAG = "key-vault-panel-0-1-14";
 if (!customElements.get(PANEL_TAG))
   customElements.define(PANEL_TAG, KeyVaultPanel);

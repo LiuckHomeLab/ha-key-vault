@@ -1,4 +1,4 @@
-// Key Vault Panel v0.1.1
+// Key Vault Panel v0.1.2
 // Cifratura nel browser: codice utente -> PBKDF2 -> chiave privata RSA
 // cifrata; ogni credenziale ha una chiave AES propria, cifrata per il
 // proprietario e per chi riceve la condivisione. HA conserva solo cifrato.
@@ -114,8 +114,9 @@ class KeyVaultPanel extends HTMLElement {
     this._recoveryQuestions = []; this._recoveryWrapped = null; this._recoveryToken =
       new URLSearchParams(location.search).get("recovery") || "";
   }
+  connectedCallback() { this._render(); }
   set hass(hass) { this._hass = hass; this._syncMenu();
-    if (!this._status) this._load(); }
+    if (!this._status && !this._loading) this._load(); }
   set panel(panel) { this._panel = panel; }
   set narrow(narrow) { this._narrow = narrow; this._syncMenu(); }
   _isNarrow() {
@@ -131,6 +132,7 @@ class KeyVaultPanel extends HTMLElement {
     return this._hass.callWS({ type: `key_vault/${type}`, ...data });
   }
   async _load() {
+    this._loading = true;
     try {
       this._status = await this._ws("status");
       if (this._recoveryToken) {
@@ -143,6 +145,7 @@ class KeyVaultPanel extends HTMLElement {
         this._view = this._status.my_vault ? "unlock" : "setup";
       }
     } catch (e) { this._error = e?.message || "Errore di caricamento"; }
+    this._loading = false;
     this._render();
   }
   _armLock() {
@@ -749,6 +752,6 @@ class KeyVaultPanel extends HTMLElement {
       .toolbar{grid-template-columns:1fr auto}}`;
   }
 }
-const PANEL_TAG = "key-vault-panel-0-1-1";
+const PANEL_TAG = "key-vault-panel-0-1-2";
 if (!customElements.get(PANEL_TAG))
   customElements.define(PANEL_TAG, KeyVaultPanel);

@@ -61,7 +61,10 @@ def _handler(method: str):
             return
         connection.send_result(msg["id"], result)
 
-    return _run
+    # async_response: HA registra un callback sincrono che schedula la
+    # coroutine; senza, l'handler non viene mai awaitato, la risposta
+    # non arriva e il pannello resta nero (bug 0.1.0/0.1.1).
+    return websocket_api.async_response(_run)
 
 
 _COMMANDS = {

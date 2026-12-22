@@ -3,7 +3,7 @@
 Pannello per utente (non solo admin): ognuno crea il proprio codice al
 primo accesso, vede solo le sue credenziali, può condividere una singola
 credenziale con un altro utente e revocarla. Home Assistant conserva solo
-dati cifrati; recupero con link via email + domande di recupero.
+dati cifrati; recupero con link via email + chiave scaricabile.
 """
 
 from __future__ import annotations

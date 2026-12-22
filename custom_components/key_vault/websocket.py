@@ -50,6 +50,14 @@ def _handler(method: str):
             elif method == "recovery_payload":
                 result = await manager.async_recovery_payload(
                     user.id, payload.get("token") or "")
+            elif method in ("admin_users", "admin_reset"):
+                if not user.is_admin:
+                    raise VaultError("Solo un amministratore può farlo")
+                if method == "admin_users":
+                    result = await manager.async_admin_users()
+                else:
+                    result = await manager.async_admin_reset(
+                        payload.get("target_user_id") or "", payload)
             elif method == "reset_password":
                 result = await manager.async_reset_password(
                     user.id, payload.get("token") or "",
@@ -71,6 +79,7 @@ _COMMANDS = {
     "status": {}, "setup": {}, "update_wrapped": {}, "list": {},
     "save": {}, "sharing": {}, "delete": {}, "request_recovery": {},
     "recovery_payload": {}, "reset_password": {},
+    "admin_users": {}, "admin_reset": {},
 }
 
 
@@ -91,5 +100,6 @@ def async_register_websocket(hass: HomeAssistant) -> None:
                 vol.Optional("recovery_wrapped_private"): dict,
                 vol.Optional("wrapped_keys"): {str: str},
                 vol.Optional("pending"): [str],
-                vol.Optional("recovery_questions"): [str],
+                vol.Optional("target_user_id"): str,
+                vol.Optional("temp_password"): str,
             }))

@@ -1,4 +1,4 @@
-// Key Vault Panel v0.1.3
+// Key Vault Panel v0.1.4
 // Cifratura nel browser: codice utente -> PBKDF2 -> chiave privata RSA
 // cifrata; ogni credenziale ha una chiave AES propria, cifrata per il
 // proprietario e per chi riceve la condivisione. HA conserva solo cifrato.
@@ -40,35 +40,27 @@ async function unwrapPrivate(wrapped, secret) {
     ["decrypt"]);
 }
 
-// Recupero con domande/risposte scelte dall'utente: le risposte (mai
-// salvate) derivano la chiave che cifra la chiave privata di recupero.
-const normalizeAnswer = (s) => String(s || "").toLowerCase()
-  .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
-  .replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
-const answersSecret = (answers) =>
-  answers.map(normalizeAnswer).join("\n");
-function weakAnswerWarnings(questions, answers) {
-  const warnings = [];
-  const common = ["si", "no", "italia", "roma", "cane", "gatto",
-    "mamma", "papa", "casa", "calcio", "rosso", "blu"];
-  const normalized = answers.map(normalizeAnswer);
-  normalized.forEach((answer, i) => {
-    if (answer.length < 4)
-      warnings.push(`Risposta ${i + 1} molto corta: facile da indovinare.`);
-    if (common.includes(answer))
-      warnings.push(`Risposta ${i + 1} troppo comune.`);
-    if (answer && normalizeAnswer(questions[i]).includes(answer))
-      warnings.push(`Risposta ${i + 1} è contenuta nella domanda.`);
-    if (/^\d+$/.test(answer) && answer.length <= 4)
-      warnings.push(`Risposta ${i + 1} è un numero breve (anno/data?): ` +
-        "facile da provare.");
-  });
-  if (new Set(normalized).size !== normalized.length)
-    warnings.push("Hai usato la stessa risposta più volte.");
-  if (normalized.join("").length < 15)
-    warnings.push("Insieme le risposte sono corte: chi ti conosce " +
-      "potrebbe indovinarle.");
-  return warnings;
+// Recupero: chiave scaricabile generata nel browser al primo accesso.
+// HA non la conserva: cifra una seconda copia della chiave privata e
+// serve, insieme al link via email, per impostare un nuovo codice.
+function newRecoveryKey() {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  const core = b64(bytes).replace(/\+/g, "-").replace(/\//g, "_")
+    .replace(/=+$/, "");
+  return "KV1-" + core.match(/.{1,4}/g).join("-");
+}
+function newTempPassword() {
+  const chars = "ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  const raw = [...bytes].map((b) => chars[b % chars.length]).join("");
+  return raw.match(/.{1,4}/g).join("-");
+}
+function recoveryKeySecret(text) {
+  const match = String(text || "").match(
+    /KV1-?[A-Za-z0-9_-]+(?:-[A-Za-z0-9_-]+)*/i);
+  if (!match) return "";
+  const core = match[0].replace(/^KV1-?/i, "").replace(/-/g, "");
+  return core.length >= 40 ? core : "";
 }
 
 async function importPublic(jwk) {
@@ -110,8 +102,8 @@ class KeyVaultPanel extends HTMLElement {
     this._view = "loading"; this._error = ""; this._toast = "";
     this._search = ""; this._category = "Tutte"; this._detail = null;
     this._showSecretUntil = 0; this._lockTimer = null;
-    this._setupDraft = null; this._weakWarnings = [];
-    this._recoveryQuestions = []; this._recoveryWrapped = null; this._recoveryToken =
+    this._setupDraft = null; this._pendingKey = null; this._adminUsers = null;
+    this._recoveryWrapped = null; this._recoveryToken =
       new URLSearchParams(location.search).get("recovery") || "";
   }
   connectedCallback() { this._render(); }
@@ -138,7 +130,6 @@ class KeyVaultPanel extends HTMLElement {
       if (this._recoveryToken) {
         const payload = await this._ws("recovery_payload",
           { token: this._recoveryToken });
-        this._recoveryQuestions = payload.recovery_questions || [];
         this._recoveryWrapped = payload.recovery_wrapped_private;
         this._view = "recover";
       } else {
@@ -178,6 +169,7 @@ class KeyVaultPanel extends HTMLElement {
     }
     this._items = decrypted;
     await this._completePendingShares();
+    this._loadAdminUsers();
   }
 
   // Condivisioni "in attesa": il destinatario ha attivato il vault dopo.
@@ -202,55 +194,88 @@ class KeyVaultPanel extends HTMLElement {
     }
   }
 
-  _readQA(prefix) {
-    const root = this.shadowRoot;
-    const questions = [1, 2, 3].map(
-      (n) => root.querySelector(`#${prefix}-q${n}`).value.trim());
-    const answers = [1, 2, 3].map(
-      (n) => root.querySelector(`#${prefix}-a${n}`).value);
-    if (questions.some((q) => q.length < 5) ||
-        answers.some((a) => !normalizeAnswer(a)))
-      throw new Error("Compila le 3 domande e le 3 risposte di recupero");
-    return { questions, answers };
-  }
-
   async _setup() {
     const root = this.shadowRoot;
     const password = root.querySelector("#setup-password").value;
     const confirm = root.querySelector("#setup-confirm").value;
     const email = root.querySelector("#setup-email").value.trim();
-    const { questions, answers } = this._readQA("setup");
-    this._setupDraft = { email, questions, answers };
+    this._setupDraft = { email };
     if (password.length < 8)
       throw new Error("Il codice deve avere almeno 8 caratteri");
     if (password !== confirm) throw new Error("I codici non coincidono");
     if (!email) throw new Error(
       "Serve l'email per ricevere il link di recupero");
-    this._weakWarnings = weakAnswerWarnings(questions, answers);
-    if (this._weakWarnings.length &&
-        !root.querySelector("#weak-ack")?.checked) {
-      this._render();
-      throw new Error("Risposte deboli: rafforzale o conferma di volerle " +
-        "usare lo stesso");
-    }
     const pair = await subtle().generateKey(
       { name: "RSA-OAEP", modulusLength: 2048,
         publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
       true, ["encrypt", "decrypt"]);
     const publicJwk = await subtle().exportKey("jwk", pair.publicKey);
-    await this._ws("setup", {
-      email, recovery_questions: questions,
-      public_key: { kty: publicJwk.kty, n: publicJwk.n, e: publicJwk.e },
-      wrapped_private: await wrapPrivate(pair.privateKey, password),
-      recovery_wrapped_private: await wrapPrivate(
-        pair.privateKey, answersSecret(answers)),
-    });
-    this._privateKey = pair.privateKey;
-    this._setupDraft = null; this._weakWarnings = [];
+    const key = newRecoveryKey();
+    this._pendingKey = {
+      key, action: "setup", privateKey: pair.privateKey,
+      payload: {
+        email,
+        public_key: { kty: publicJwk.kty, n: publicJwk.n, e: publicJwk.e },
+        wrapped_private: await wrapPrivate(pair.privateKey, password),
+        recovery_wrapped_private: await wrapPrivate(
+          pair.privateKey, recoveryKeySecret(key)),
+      },
+    };
+    this._view = "recovery-key";
+  }
+
+  // Nuova chiave scaricabile: migrazione dai vecchi vault con domande
+  // oppure sostituzione volontaria (la vecchia chiave smette di valere).
+  async _newRecoveryKey(action) {
+    const key = newRecoveryKey();
+    this._pendingKey = {
+      key, action,
+      payload: { recovery_wrapped_private: await wrapPrivate(
+        this._privateKey, recoveryKeySecret(key)) },
+    };
+    this._view = "recovery-key";
+  }
+
+  _downloadRecoveryKey() {
+    const pending = this._pendingKey;
+    if (!pending) return;
+    const email = this._setupDraft?.email ||
+      this._status?.my_vault?.email || "";
+    const text = [
+      "Key Vault — chiave di recupero", "",
+      "Custodiscila in un posto sicuro: insieme al link via email",
+      "serve per impostare un nuovo codice se dimentichi il tuo.",
+      "Chi ha questa chiave e la tua email può entrare nel vault.", "",
+      email ? `Email del vault: ${email}` : "",
+      `Chiave di recupero: ${pending.key}`, "",
+    ].join("\n");
+    const url = URL.createObjectURL(
+      new Blob([text], { type: "text/plain" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "key-vault-chiave-recupero.txt";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  }
+
+  async _confirmRecoveryKey() {
+    const pending = this._pendingKey;
+    if (!pending) throw new Error("Nessuna chiave da confermare");
+    if (!this.shadowRoot.querySelector("#key-saved")?.checked)
+      throw new Error("Scarica la chiave e conferma di averla salvata");
+    if (pending.action === "setup") {
+      await this._ws("setup", pending.payload);
+      this._privateKey = pending.privateKey;
+      this._setupDraft = null;
+    } else {
+      await this._ws("update_wrapped", pending.payload);
+    }
+    this._pendingKey = null;
     this._status = await this._ws("status");
     await this._refreshItems();
     this._view = "list"; this._armLock();
-    this._say("Vault creato");
+    this._say(pending.action === "setup" ? "Vault creato"
+      : "Nuova chiave di recupero attiva");
   }
 
   async _unlock() {
@@ -260,8 +285,76 @@ class KeyVaultPanel extends HTMLElement {
       this._privateKey = await unwrapPrivate(
         this._status.my_vault.wrapped_private, password);
     } catch (_) { throw new Error("Codice non corretto"); }
+    if (this._status.my_vault.must_change_password) {
+      this._view = "forced-change";
+      return;
+    }
+    if (this._status.my_vault.recovery_mode === "legacy") {
+      // Vault creato con le domande: passa alla chiave scaricabile.
+      await this._newRecoveryKey("migrate");
+      return;
+    }
     await this._refreshItems();
     this._view = "list"; this._armLock(); this._render();
+  }
+
+  async _forcedChange() {
+    const root = this.shadowRoot;
+    const password = root.querySelector("#forced-password").value;
+    const confirm = root.querySelector("#forced-confirm").value;
+    if (password.length < 8)
+      throw new Error("Il nuovo codice deve avere almeno 8 caratteri");
+    if (password !== confirm) throw new Error("I codici non coincidono");
+    const key = newRecoveryKey();
+    this._pendingKey = {
+      key, action: "forced",
+      payload: {
+        wrapped_private: await wrapPrivate(this._privateKey, password),
+        recovery_wrapped_private: await wrapPrivate(
+          this._privateKey, recoveryKeySecret(key)),
+      },
+    };
+    this._view = "recovery-key";
+  }
+
+  async _loadAdminUsers() {
+    if (!this._hass?.user?.is_admin || this._adminUsers) return;
+    try {
+      const { users } = await this._ws("admin_users");
+      this._adminUsers = users;
+      if (this._view === "list") this._render();
+    } catch (_) { this._adminUsers = []; }
+  }
+
+  async _adminReset(user) {
+    if (!confirm(
+      `Resettare il vault di ${user.name}?\n\n` +
+      "Codice e chiave persi = credenziali cifrate irrecuperabili: " +
+      "verranno eliminate e chi gli aveva condiviso qualcosa dovrà " +
+      "condividerlo di nuovo. Riceverà una password temporanea via " +
+      "email e dovrà cambiarla al primo accesso."))
+      return;
+    const pair = await subtle().generateKey(
+      { name: "RSA-OAEP", modulusLength: 2048,
+        publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
+      true, ["encrypt", "decrypt"]);
+    const publicJwk = await subtle().exportKey("jwk", pair.publicKey);
+    const tempPassword = newTempPassword();
+    // Segreto di recupero provvisorio, scartato: la vera chiave la
+    // genera l'utente al cambio obbligatorio.
+    const throwaway = newRecoveryKey();
+    const result = await this._ws("admin_reset", {
+      target_user_id: user.id,
+      temp_password: tempPassword,
+      public_key: { kty: publicJwk.kty, n: publicJwk.n, e: publicJwk.e },
+      wrapped_private: await wrapPrivate(pair.privateKey, tempPassword),
+      recovery_wrapped_private: await wrapPrivate(
+        pair.privateKey, recoveryKeySecret(throwaway)),
+    });
+    this._adminUsers = null;
+    await this._loadAdminUsers();
+    this._say(`Password temporanea inviata a ` +
+      `${result.email_hint || user.name}`);
   }
 
   async _requestRecovery() {
@@ -271,20 +364,20 @@ class KeyVaultPanel extends HTMLElement {
 
   async _recover() {
     const root = this.shadowRoot;
-    const answers = this._recoveryQuestions.map(
-      (_, i) => root.querySelector(`#recover-a${i}`).value);
+    const secret = recoveryKeySecret(
+      root.querySelector("#recover-key").value);
     const password = root.querySelector("#recover-password").value;
     const confirm = root.querySelector("#recover-confirm").value;
+    if (!secret) throw new Error(
+      "Inserisci la chiave di recupero scaricata al primo accesso");
     if (password.length < 8)
       throw new Error("Il nuovo codice deve avere almeno 8 caratteri");
     if (password !== confirm) throw new Error("I codici non coincidono");
     let privateKey;
     try {
-      privateKey = await unwrapPrivate(
-        this._recoveryWrapped, answersSecret(answers));
+      privateKey = await unwrapPrivate(this._recoveryWrapped, secret);
     } catch (_) {
-      throw new Error("Risposte non corrette: controlla ortografia e " +
-        "maiuscole non contano");
+      throw new Error("Chiave di recupero non corretta per questo vault");
     }
     await this._ws("reset_password", {
       token: this._recoveryToken,
@@ -296,7 +389,7 @@ class KeyVaultPanel extends HTMLElement {
     this._privateKey = privateKey;
     await this._refreshItems();
     this._view = "list"; this._armLock();
-    this._say("Nuovo codice impostato");
+    this._say("Nuovo codice impostato. La chiave di recupero resta la stessa.");
   }
 
   async _saveItem() {
@@ -370,24 +463,13 @@ class KeyVaultPanel extends HTMLElement {
     this._say("Codice del vault cambiato");
   }
 
-  async _changeQA() {
-    const { questions, answers } = this._readQA("qa");
-    this._setupDraft = { questions, answers };
-    this._weakWarnings = weakAnswerWarnings(questions, answers);
-    if (this._weakWarnings.length &&
-        !this.shadowRoot.querySelector("#weak-ack")?.checked) {
-      this._render();
-      throw new Error("Risposte deboli: rafforzale o conferma di volerle " +
-        "usare lo stesso");
-    }
-    await this._ws("update_wrapped", {
-      recovery_questions: questions,
-      recovery_wrapped_private: await wrapPrivate(
-        this._privateKey, answersSecret(answers)) });
-    this._setupDraft = null; this._weakWarnings = [];
+  async _changeEmail() {
+    const email = this.shadowRoot.querySelector("#vault-email")
+      .value.trim();
+    if (!email) throw new Error("Serve l'email per il recupero");
+    await this._ws("update_wrapped", { email });
     this._status = await this._ws("status");
-    this._view = "list";
-    this._say("Domande di recupero aggiornate");
+    this._say("Email di recupero aggiornata");
   }
 
   _generatePassword() {
@@ -399,30 +481,33 @@ class KeyVaultPanel extends HTMLElement {
     if (field) { field.value = value; field.type = "text"; }
   }
 
-  _qaFields(prefix, draft) {
-    const questions = draft?.questions || ["", "", ""];
-    const answers = draft?.answers || ["", "", ""];
-    const hints = [
-      "Es. Come si chiamava il mio primo animale?",
-      "Es. In che via abitavo da bambino?",
-      "Es. Qual è il soprannome che mi dava nonna?",
-    ];
-    return [0, 1, 2].map((i) => `
-      <label>Domanda ${i + 1}
-        <input id="${prefix}-q${i + 1}" value="${esc(questions[i])}"
-          placeholder="${esc(hints[i])}"></label>
-      <label>Risposta ${i + 1}
-        <input id="${prefix}-a${i + 1}" value="${esc(answers[i])}"
-          autocomplete="off"></label>`).join("") + `
-      <p class="muted">Scegli domande che sai solo tu: niente date di
-      nascita, nomi di familiari o cose che si trovano sui social. Le
-      risposte non vengono salvate: servono a cifrare. Maiuscole e accenti
-      non contano quando le riscrivi.</p>
-      ${this._weakWarnings.length ? `
-        <div class="warn"><b>⚠️ Risposte deboli</b><ul>
-          ${this._weakWarnings.map((w) => `<li>${esc(w)}</li>`).join("")}
-        </ul><label class="check"><input type="checkbox" id="weak-ack">
-          Ho capito, uso queste risposte lo stesso</label></div>` : ""}`;
+  _recoveryKeyHtml() {
+    const pending = this._pendingKey;
+    if (!pending) return `<p class="muted">Nessuna chiave in attesa.</p>`;
+    const intro = pending.action === "setup"
+      ? "Ultimo passo: salva la chiave di recupero."
+      : pending.action === "forced"
+        ? "Ultimo passo del reset: salva la nuova chiave di recupero."
+        : pending.action === "migrate"
+        ? "Le domande di recupero non ci sono più: da ora il recupero " +
+          "usa questa chiave scaricabile."
+        : "Questa è la nuova chiave: la vecchia smetterà di valere.";
+    return `
+      <div class="center"><div class="big">🗝️</div>
+      <h2>Chiave di recupero</h2>
+      <p class="muted">${intro} Se dimentichi il codice, per rientrare
+      ti serviranno il link via email <b>e</b> questa chiave. Non viene
+      salvata in Home Assistant: se la perdi e dimentichi il codice, le
+      credenziali non sono recuperabili.</p>
+      <div class="warn"><b>${esc(pending.key)}</b></div>
+      <button class="btn" data-act="download-key">
+        ⬇️ Scarica la chiave</button>
+      <label class="check"><input type="checkbox" id="key-saved">
+        Ho salvato la chiave in un posto sicuro</label>
+      <button class="btn" data-act="confirm-key">
+        ${pending.action === "setup" ? "Crea vault cifrato"
+          : pending.action === "forced" ? "Imposta nuovo codice"
+          : "Attiva la nuova chiave"}</button></div>`;
   }
 
   _render() {
@@ -439,7 +524,8 @@ class KeyVaultPanel extends HTMLElement {
       <div class="center"><div class="big">🛡️</div>
       <h2>Crea il tuo codice</h2>
       <p class="muted">Al primo accesso scegli il codice che protegge le
-      tue credenziali e le domande per recuperarlo se lo dimentichi.</p>
+      tue credenziali e l'email per il recupero. Al passo dopo scarichi
+      la chiave di recupero.</p>
       <label>Nuovo codice del vault (minimo 8 caratteri)
         <input id="setup-password" type="password"></label>
       <label>Conferma codice
@@ -447,9 +533,21 @@ class KeyVaultPanel extends HTMLElement {
       <label>Email per il link di recupero
         <input id="setup-email" type="email"
           value="${esc(this._setupDraft?.email || "")}"></label>
-      <h3>Domande di recupero</h3>
-      ${this._qaFields("setup", this._setupDraft)}
-      <button class="btn" data-act="setup">Crea vault cifrato</button></div>`;
+      <button class="btn" data-act="setup">Continua</button></div>`;
+    else if (this._view === "recovery-key")
+      body = this._recoveryKeyHtml();
+    else if (this._view === "forced-change") body = `
+      <div class="center"><div class="big">🔑</div>
+      <h2>Imposta il nuovo codice</h2>
+      <p class="muted">Hai sbloccato con la password temporanea inviata
+      via email. Per continuare imposta il tuo nuovo codice: al passo
+      dopo scarichi la nuova chiave di recupero.</p>
+      <label>Nuovo codice (minimo 8 caratteri)
+        <input id="forced-password" type="password"></label>
+      <label>Conferma nuovo codice
+        <input id="forced-confirm" type="password"></label>
+      <button class="btn" data-act="forced-change">Continua</button>
+      </div>`;
     else if (this._view === "unlock") body = `
       <div class="center"><div class="big">🔒</div>
       <h2>Vault bloccato</h2>
@@ -461,29 +559,26 @@ class KeyVaultPanel extends HTMLElement {
       <button class="link" data-act="request-recovery">
         Hai dimenticato il codice?</button>
       ${this._status?.recovery_email_configured ? `<p class="muted">Ti
-      invieremo un link via email: poi dovrai rispondere alle tue
-      domande di recupero.</p>` : `<p class="muted">⚠ Recupero via
+      invieremo un link via email: poi ti servirà la chiave di recupero
+      scaricata al primo accesso.</p>` : `<p class="muted">⚠ Recupero via
       email non attivo per te: un amministratore deve associare la tua
       entità email nelle opzioni di Key Vault.</p>`}</div>`;
     else if (this._view === "recover") body = `
       <div class="center"><div class="big">✉️</div>
       <h2>Recupera l'accesso</h2>
-      <p class="muted">Rispondi alle tue domande e imposta un nuovo
-      codice. Maiuscole e accenti non contano.</p>
-      ${this._recoveryQuestions.map((q, i) => `
-        <label>${esc(q)}
-          <input id="recover-a${i}" autocomplete="off"></label>`).join("")}
+      <p class="muted">Carica il file della chiave di recupero oppure
+      incollala qui, poi imposta un nuovo codice.</p>
+      <label>File della chiave
+        <input id="recover-file" type="file" accept=".txt,text/plain"></label>
+      <label>Chiave di recupero
+        <textarea id="recover-key" rows="3"
+          placeholder="KV1-…"></textarea></label>
       <label>Nuovo codice (minimo 8 caratteri)
         <input id="recover-password" type="password"></label>
       <label>Conferma nuovo codice
         <input id="recover-confirm" type="password"></label>
       <button class="btn" data-act="recover">Imposta nuovo codice</button>
       </div>`;
-    else if (this._view === "qa") body = `
-      <button class="link" data-act="back-list">← Credenziali</button>
-      <h2>Domande di recupero</h2>
-      ${this._qaFields("qa", this._setupDraft)}
-      <button class="btn" data-act="change-qa">Salva domande</button>`;
     else if (this._view === "list") body = this._listHtml();
     else if (this._view === "detail") body = this._detailHtml();
     else if (this._view === "edit") body = this._editHtml();
@@ -509,6 +604,13 @@ class KeyVaultPanel extends HTMLElement {
     this._syncMenu();
     root.querySelectorAll("[data-act]").forEach((el) =>
       el.addEventListener("click", () => this._action(el)));
+    const keyFile = root.querySelector("#recover-file");
+    if (keyFile) keyFile.addEventListener("change", async () => {
+      const file = keyFile.files?.[0];
+      if (!file) return;
+      const field = this.shadowRoot.querySelector("#recover-key");
+      if (field) field.value = await file.text();
+    });
     const search = root.querySelector("#search");
     if (search) search.addEventListener("input", () => {
       this._search = search.value; this._render();
@@ -565,9 +667,41 @@ class KeyVaultPanel extends HTMLElement {
         <div class="row-btns">
           <button class="btn small ghost" data-act="change-password">
             Cambia codice</button>
-          <button class="btn small ghost" data-act="open-qa">
-            Domande di recupero</button>
-        </div></div>`;
+        </div>
+        <label>Email per il link di recupero
+          <input id="vault-email" type="email"
+            value="${esc(this._status.my_vault?.email || "")}"></label>
+        <div class="row-btns">
+          <button class="btn small ghost" data-act="change-email">
+            Salva email</button>
+          <button class="btn small ghost" data-act="rotate-key">
+            Nuova chiave di recupero</button>
+        </div>
+        <p class="muted">Generando una nuova chiave, quella scaricata
+        prima smette di valere.</p></div>
+      ${this._adminHtml()}`;
+  }
+
+  _adminHtml() {
+    if (!this._hass?.user?.is_admin) return "";
+    const users = (this._adminUsers || []).filter(
+      (u) => u.id !== this._status.me && u.has_vault);
+    return `<div class="box"><h3>Amministrazione</h3>
+      <p class="muted">Se un utente ha perso codice e chiave di
+      recupero, resetta il suo vault: riceverà una password temporanea
+      via email e dovrà cambiarla al primo accesso. Le sue credenziali
+      cifrate, irrecuperabili, verranno eliminate.</p>
+      ${users.map((u) => `<div class="share-row">
+        <div><b>${esc(u.name)}</b><br><small class="muted">
+          ${esc(u.email || "nessuna email")}
+          ${u.must_change_password ? " · reset in attesa di primo accesso" : ""}
+          ${u.recovery_email_configured ? "" :
+            " · ⚠ entità email non associata"}</small></div>
+        <button class="btn small ghost" data-act="admin-reset"
+          data-user="${u.id}">Resetta vault</button>
+      </div>`).join("") ||
+        `<p class="muted">Nessun altro utente con vault attivo.</p>`}
+      </div>`;
   }
 
   _detailHtml() {
@@ -669,7 +803,6 @@ class KeyVaultPanel extends HTMLElement {
         this._view = "detail";
       } else if (act === "back-list") {
         this._view = "list"; this._detail = null; this._setupDraft = null;
-        this._weakWarnings = [];
       } else if (act === "edit") this._view = "edit";
       else if (act === "save") await this._saveItem();
       else if (act === "generate") { this._generatePassword(); return; }
@@ -689,11 +822,18 @@ class KeyVaultPanel extends HTMLElement {
           await this._deleteItem(this._detail);
         return;
       } else if (act === "change-password") await this._changePassword();
-      else if (act === "open-qa") {
-        const questions = this._status.my_vault?.recovery_questions || [];
-        this._setupDraft = { questions, answers: ["", "", ""] };
-        this._view = "qa";
-      } else if (act === "change-qa") await this._changeQA();
+      else if (act === "change-email") await this._changeEmail();
+      else if (act === "rotate-key") await this._newRecoveryKey("rotate");
+      else if (act === "download-key") {
+        this._downloadRecoveryKey(); return;
+      } else if (act === "confirm-key") await this._confirmRecoveryKey();
+      else if (act === "forced-change") await this._forcedChange();
+      else if (act === "admin-reset") {
+        const user = (this._adminUsers || []).find(
+          (u) => u.id === el.dataset.user);
+        if (user) await this._adminReset(user);
+        return;
+      }
       if (this._privateKey) this._armLock();
     } catch (e) {
       this._error = e?.message || String(e);
@@ -764,6 +904,6 @@ class KeyVaultPanel extends HTMLElement {
       .toolbar{grid-template-columns:1fr auto}}`;
   }
 }
-const PANEL_TAG = "key-vault-panel-0-1-3";
+const PANEL_TAG = "key-vault-panel-0-1-4";
 if (!customElements.get(PANEL_TAG))
   customElements.define(PANEL_TAG, KeyVaultPanel);

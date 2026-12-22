@@ -9,7 +9,6 @@ from vault import VaultData, VaultError  # noqa: E402
 
 WRAPPED = {"salt": "c2FsdA==", "iv": "aXY=", "ct": "Y2lwaGVy",
            "iterations": 600000}
-QUESTIONS = ["Primo animale?", "Via da bambino?", "Soprannome nonna?"]
 
 
 def make_user(data, uid):
@@ -18,7 +17,6 @@ def make_user(data, uid):
         "public_key": {"kty": "RSA", "n": "abc", "e": "AQAB"},
         "wrapped_private": WRAPPED,
         "recovery_wrapped_private": WRAPPED,
-        "recovery_questions": QUESTIONS,
     })
 
 
@@ -62,13 +60,14 @@ def test_private_share_revoke_pending():
     assert data.list_items("anna", names) == []
 
 
-def test_recovery_token_single_use_and_questions():
+def test_recovery_token_single_use():
     data = VaultData()
     make_user(data, "luca")
     token, email = data.create_recovery_token("luca")
     assert email == "luca@esempio.it"
     payload = data.recovery_payload("luca", token)
-    assert payload["recovery_questions"] == QUESTIONS
+    assert payload == {"recovery_wrapped_private": WRAPPED}
+    assert data.my_vault("luca")["recovery_mode"] == "key"
     data.reset_password("luca", token, WRAPPED)
     try:
         data.recovery_payload("luca", token)
@@ -78,22 +77,84 @@ def test_recovery_token_single_use_and_questions():
         raise AssertionError("token monouso atteso")
 
 
-def test_questions_required():
+def test_email_required_and_legacy_migration():
     data = VaultData()
     try:
         data.setup_user("x", {
             "public_key": {"kty": "RSA", "n": "abc", "e": "AQAB"},
             "wrapped_private": WRAPPED,
-            "recovery_wrapped_private": WRAPPED,
-            "recovery_questions": ["Una sola?"]})
+            "recovery_wrapped_private": WRAPPED})
     except VaultError:
         pass
     else:
-        raise AssertionError("2-4 domande attese")
+        raise AssertionError("email obbligatoria attesa")
+    # Vault creato con le vecchie domande: recupero bloccato finche'
+    # non accede col codice e genera la chiave scaricabile.
+    data.users["vecchio"] = {
+        "public_key": {"kty": "RSA", "n": "abc", "e": "AQAB"},
+        "wrapped_private": WRAPPED,
+        "recovery_wrapped_private": WRAPPED,
+        "email": "vecchio@esempio.it",
+        "recovery_questions": ["Primo animale?"],
+    }
+    assert data.my_vault("vecchio")["recovery_mode"] == "legacy"
+    token, _ = data.create_recovery_token("vecchio")
+    try:
+        data.recovery_payload("vecchio", token)
+    except VaultError:
+        pass
+    else:
+        raise AssertionError("recupero legacy bloccato atteso")
+    data.update_wrapped("vecchio",
+                        {"recovery_wrapped_private": WRAPPED})
+    assert data.my_vault("vecchio")["recovery_mode"] == "key"
+    assert "recovery_questions" not in data.users["vecchio"]
+    assert data.recovery_payload("vecchio", token)
+
+
+def test_admin_reset_forced_change():
+    data = VaultData()
+    make_user(data, "luca")
+    make_user(data, "anna")
+    data.save_item("anna", {"item_id": "a1", "iv": "aXY=", "ct": "Y2lwaGVy",
+                            "wrapped_keys": {"anna": "blob-anna",
+                                             "luca": "blob-luca"},
+                            "pending": []})
+    data.save_item("luca", {"item_id": "l1", "iv": "aXY=", "ct": "Y2lwaGVy",
+                            "wrapped_keys": {"luca": "blob-luca"},
+                            "pending": ["anna"]})
+    result = data.admin_reset("luca", {
+        "public_key": {"kty": "RSA", "n": "xyz", "e": "AQAB"},
+        "wrapped_private": WRAPPED,
+        "recovery_wrapped_private": WRAPPED})
+    assert result["email"] == "luca@esempio.it"
+    # Credenziali proprie eliminate, rimossa dalle condivisioni altrui.
+    assert "l1" not in data.items
+    assert data.items["a1"]["wrapped_keys"] == {"anna": "blob-anna"}
+    assert data.my_vault("luca")["must_change_password"]
+    # Bloccato finche' non cambia codice + nuova chiave insieme.
+    for fn in (lambda: data.list_items("luca", {}),
+               lambda: data.create_recovery_token("luca") and
+               data.recovery_payload(
+                   "luca", data.create_recovery_token("luca")[0])):
+        try:
+            fn()
+        except VaultError:
+            pass
+        else:
+            raise AssertionError("blocco cambio obbligatorio atteso")
+    data.update_wrapped("luca", {"wrapped_private": WRAPPED})
+    assert data.my_vault("luca")["must_change_password"]
+    data.update_wrapped("luca", {"wrapped_private": WRAPPED,
+                                 "recovery_wrapped_private": WRAPPED})
+    assert not data.my_vault("luca")["must_change_password"]
+    assert data.my_vault("luca")["recovery_mode"] == "key"
+    assert data.list_items("luca", {}) == []
 
 
 if __name__ == "__main__":
     test_private_share_revoke_pending()
-    test_recovery_token_single_use_and_questions()
-    test_questions_required()
+    test_recovery_token_single_use()
+    test_email_required_and_legacy_migration()
+    test_admin_reset_forced_change()
     print("test_vault OK")

@@ -11,10 +11,9 @@ browser. Parte della suite **Habix Home Suite**.
 
 - **Pannello privato per utente**: ognuno vede solo le proprie
   credenziali, amministratore compreso.
-- **Primo accesso**: l'utente crea il proprio codice del vault, l'email
-  per il recupero e **3 domande/risposte di recupero** scelte da lui.
-  Se le risposte sono deboli (corte, comuni, date, ripetute) il pannello
-  avvisa e chiede conferma esplicita.
+- **Primo accesso**: l'utente crea il proprio codice del vault, indica
+  l'email per il recupero e **scarica la chiave di recupero** generata
+  nel browser, confermando di averla salvata.
 - **Condivisione per singola credenziale**: il proprietario sceglie chi
   può vedere quella voce e può **revocare** in qualsiasi momento. Se il
   destinatario non ha ancora attivato il vault, la condivisione resta
@@ -33,19 +32,30 @@ La cifratura avviene **nel browser**, non sul server:
   proprietario e per ciascun destinatario della condivisione;
 - Home Assistant conserva solo dati cifrati: nemmeno chi legge i file o
   i backup di HA può leggere le credenziali;
-- le **risposte di recupero non vengono salvate**: derivano la chiave
-  che cifra una seconda copia della chiave privata.
+- la **chiave di recupero scaricabile non viene salvata** in Home
+  Assistant: cifra una seconda copia della chiave privata e la conosce
+  solo chi ha scaricato il file.
 
 ## Recupero codice dimenticato
 
 1. Dal pannello bloccato: «Hai dimenticato il codice?» → link temporaneo
    (30 minuti, monouso) via email.
-2. Apri il link, rispondi alle tue 3 domande (maiuscole e accenti non
-   contano) e imposta un nuovo codice.
+2. Apri il link, carica il file della chiave di recupero (o incollala)
+   e imposta un nuovo codice. La chiave resta la stessa; dal pannello
+   puoi generane una nuova, e la vecchia smette di valere.
 
-Chi entra solo nella casella email non ottiene nulla: senza le risposte
-il vault resta cifrato. Se dimentichi codice **e** risposte, le
-credenziali non sono recuperabili.
+Chi entra solo nella casella email non ottiene nulla: senza la chiave
+scaricata il vault resta cifrato.
+
+## Codice e chiave persi: reset amministratore
+
+Se un utente ha perso codice **e** chiave, le sue credenziali cifrate
+non sono recuperabili. Un amministratore, dal box **Amministrazione**
+del pannello, può resettare il suo vault: le vecchie credenziali
+vengono eliminate (chi gli aveva condiviso qualcosa dovrà
+condividerlo di nuovo) e l'utente riceve via email una **password
+temporanea**. Al primo accesso deve impostare un nuovo codice e
+scaricare la nuova chiave di recupero prima di poter usare il vault.
 
 > La revoca chiude l'accesso futuro, ma non cancella ciò che il
 > destinatario ha già visto o copiato: in quel caso cambia la password

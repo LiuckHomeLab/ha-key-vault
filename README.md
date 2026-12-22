@@ -26,36 +26,56 @@ browser. Parte della suite **Habix Home Suite**.
 
 La cifratura avviene **nel browser**, non sul server:
 
-- il codice dell'utente deriva una chiave (PBKDF2, 600.000 iterazioni)
-  che cifra la sua chiave privata RSA;
+- la password dell'utente deriva una chiave (PBKDF2, 600.000
+  iterazioni) che cifra la sua chiave privata RSA;
 - ogni credenziale ha una chiave AES propria, cifrata per il
   proprietario e per ciascun destinatario della condivisione;
-- Home Assistant conserva solo dati cifrati: nemmeno chi legge i file o
-  i backup di HA può leggere le credenziali;
 - la **chiave di recupero scaricabile non viene salvata** in Home
   Assistant: cifra una seconda copia della chiave privata e la conosce
-  solo chi ha scaricato il file.
+  solo chi ha scaricato il file;
+- una **terza copia** serve al recupero forzato dall'amministratore:
+  il suo segreto è custodito da Home Assistant cifrato con una chiave
+  master separata dai dati del vault. È ciò che permette di impostare
+  una nuova password sullo **stesso vault** anche se la chiave
+  scaricabile è persa — il vault non viene mai azzerato.
 
-## Recupero codice dimenticato
+> **Implicazione di sicurezza, dichiarata:** dopo che un
+> amministratore avvia il recupero, email + login Home Assistant
+> dell'utente bastano per impostare una nuova password. Inoltre chi
+> accede ai backup completi di Home Assistant potrebbe in teoria
+> ricostruire la copia di recupero. Mitigazioni: link monouso da
+> 30 minuti, login HA obbligatorio come l'utente proprietario,
+> avvio possibile solo da un amministratore, registrazione
+> dell'operazione nei log. Proteggi email, account HA e backup
+> (backup cifrati consigliati).
 
-1. Dal pannello bloccato: «Hai dimenticato il codice?» → link temporaneo
-   (30 minuti, monouso) via email.
-2. Apri il link, carica il file della chiave di recupero (o incollala)
-   e imposta un nuovo codice. La chiave resta la stessa; dal pannello
-   puoi generane una nuova, e la vecchia smette di valere.
+## Recupero password dimenticata
 
-Chi entra solo nella casella email non ottiene nulla: senza la chiave
-scaricata il vault resta cifrato.
+1. Dal pannello bloccato: «Hai dimenticato il codice?» → link
+   temporaneo (30 minuti, monouso) via email.
+2. Apri il link, accedi a Home Assistant col tuo utente, carica il
+   file della chiave di recupero (o incollala) e imposta una nuova
+   password. **Stesso vault**: credenziali e condivisioni restano.
+   La chiave scaricabile resta valida; dal pannello puoi generarne
+   una nuova, e la vecchia smette di valere.
 
-## Codice e chiave persi: reset amministratore
+Chi entra solo nella casella email non ottiene nulla in questo
+percorso: senza la chiave scaricata il vault resta cifrato.
 
-Se un utente ha perso codice **e** chiave, le sue credenziali cifrate
-non sono recuperabili. Un amministratore, dal box **Amministrazione**
-del pannello, può resettare il suo vault: le vecchie credenziali
-vengono eliminate (chi gli aveva condiviso qualcosa dovrà
-condividerlo di nuovo) e l'utente riceve via email una **password
-temporanea**. Al primo accesso deve impostare un nuovo codice e
-scaricare la nuova chiave di recupero prima di poter usare il vault.
+## Chiave persa: recupero forzato dall'amministratore
+
+Se hai perso anche la chiave scaricabile, chiama un amministratore:
+dal box **Amministrazione** del pannello (visibile anche da vault
+bloccato) forza l'invio dell'email di recupero. Apri il link, accedi
+a Home Assistant col tuo utente e imposta una nuova password, senza
+chiave. **Il vault resta sempre lo stesso, in nessun caso viene
+azzerato.** Dopo il recupero scarica una nuova chiave dal box
+Sicurezza.
+
+Vault creati con versioni precedenti alla 0.1.5: la copia di recupero
+amministratore si crea da sola al primo sblocco con la password;
+prima di allora l'admin non può forzare il recupero e il pannello lo
+dichiara.
 
 > La revoca chiude l'accesso futuro, ma non cancella ciò che il
 > destinatario ha già visto o copiato: in quel caso cambia la password

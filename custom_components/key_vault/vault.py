@@ -1,8 +1,11 @@
 """Logica pura Key Vault: solo dati cifrati, permessi lato server.
 
 Il server non vede mai password/PIN in chiaro: conserva chiavi pubbliche,
-chiavi private cifrate (con codice utente e con la chiave di recupero
-scaricabile, che HA non conserva) e
+chiavi private cifrate (con codice utente, con la chiave di recupero
+scaricabile, che HA non conserva, e con la copia di recupero
+amministratore, il cui segreto HA conserva cifrato con una chiave
+master separata: serve perché l'admin possa forzare via email la
+creazione di una nuova password sullo stesso vault, senza azzerarlo) e
 credenziali cifrate nel browser. Ogni credenziale ha una chiave propria,
 cifrata per il proprietario e per ciascun destinatario della condivisione.
 """
@@ -75,6 +78,12 @@ class VaultData:
             "recovery_wrapped_private": _wrapped(
                 payload.get("recovery_wrapped_private"),
                 "recovery_wrapped_private"),
+            "escrow_wrapped_private": _wrapped(
+                payload.get("escrow_wrapped_private"),
+                "escrow_wrapped_private"),
+            "escrow_secret_encrypted": _blob(
+                payload.get("escrow_secret_encrypted"),
+                "escrow_secret_encrypted", 2000),
             "email": email,
             "recovery_mode": "key",
             "created": int(time.time()),
@@ -89,6 +98,9 @@ class VaultData:
                 "email": record.get("email", ""),
                 "must_change_password": bool(
                     record.get("must_change_password")),
+                "has_escrow": bool(
+                    record.get("escrow_wrapped_private")
+                    and record.get("escrow_secret_encrypted")),
                 "recovery_mode": record.get("recovery_mode") or (
                     "legacy" if record.get("recovery_questions")
                     else "key")}
@@ -108,6 +120,15 @@ class VaultData:
                 "recovery_wrapped_private")
             record["recovery_mode"] = "key"
             record.pop("recovery_questions", None)
+        if payload.get("escrow_wrapped_private"):
+            # Copia di recupero amministratore (creazione o rotazione):
+            # stessa chiave privata, vault invariato.
+            record["escrow_wrapped_private"] = _wrapped(
+                payload["escrow_wrapped_private"],
+                "escrow_wrapped_private")
+            record["escrow_secret_encrypted"] = _blob(
+                payload.get("escrow_secret_encrypted"),
+                "escrow_secret_encrypted", 2000)
         if "email" in payload:
             email = str(payload.get("email") or "").strip().lower()
             if email and not _EMAIL.match(email):
@@ -228,46 +249,18 @@ class VaultData:
             })
         return sorted(out, key=lambda i: -i["updated"])
 
-    # --- reset amministratore -------------------------------------------
-    def admin_reset(self, user_id: str, payload: dict) -> dict:
-        """Reset admin: vault nuovo con password temporanea via email.
+    # --- recupero email: con chiave scaricabile o forzato da admin ---
+    def create_recovery_token(self, user_id: str,
+                              mode: str = "key") -> tuple[str, str]:
+        """Token monouso per impostare una nuova password, stesso vault.
 
-        Codice e chiave persi = chiave privata irrecuperabile: le
-        credenziali cifrate del vecchio vault vengono eliminate, le
-        condivisioni ricevute vanno rifatte dai proprietari. Al primo
-        accesso l'utente deve cambiare codice e scaricare la nuova
-        chiave di recupero (must_change_password).
+        mode="key": chiesto dall'utente, serve anche la chiave
+        scaricabile. mode="admin": forzato da un amministratore quando
+        la chiave è persa; usa la copia di recupero custodita da HA.
+        In nessun caso il vault viene azzerato o le credenziali toccate.
         """
-        record = self.users.get(user_id)
-        if not record:
-            raise VaultError("Vault non ancora creato per questo utente")
-        email = record.get("email") or ""
-        if not email:
-            raise VaultError("Nessuna email di recupero per questo utente")
-        self.items = {
-            item_id: item for item_id, item in self.items.items()
-            if item["owner_id"] != user_id}
-        for item in self.items.values():
-            item["wrapped_keys"].pop(user_id, None)
-            item["pending"] = [uid for uid in item.get("pending", [])
-                               if uid != user_id]
-        self.recovery.pop(user_id, None)
-        self.users[user_id] = {
-            "public_key": _public_key(payload.get("public_key")),
-            "wrapped_private": _wrapped(payload.get("wrapped_private"),
-                                        "wrapped_private"),
-            "recovery_wrapped_private": _wrapped(
-                payload.get("recovery_wrapped_private"),
-                "recovery_wrapped_private"),
-            "email": email,
-            "recovery_mode": "pending",
-            "must_change_password": True,
-            "created": int(time.time()),
-        }
-        return {"email": email}
-
-    # --- recupero email + chiave scaricabile ----------------------------
-    def create_recovery_token(self, user_id: str) -> tuple[str, str]:
+        if mode not in ("key", "admin"):
+            raise VaultError("Modalità di recupero non valida")
         record = self.users.get(user_id)
         if not record:
             raise VaultError("Vault non ancora creato")
@@ -275,10 +268,18 @@ class VaultData:
         if not email:
             raise VaultError(
                 "Nessuna email di recupero salvata nel vault")
+        if mode == "admin" and not (
+                record.get("escrow_wrapped_private")
+                and record.get("escrow_secret_encrypted")):
+            raise VaultError(
+                "Questo vault è stato creato prima del recupero "
+                "amministratore: l'utente deve accedere una volta col "
+                "codice per attivarlo")
         token = secrets.token_urlsafe(32)
         self.recovery[user_id] = {
             "hash": hashlib.sha256(token.encode()).hexdigest(),
             "expires": int(time.time()) + RECOVERY_TTL,
+            "mode": mode,
         }
         return token, email
 
@@ -292,21 +293,38 @@ class VaultData:
     def recovery_payload(self, user_id: str, token: str) -> dict:
         self._check_token(user_id, token)
         record = self.users[user_id]
-        if record.get("must_change_password"):
-            raise VaultError(
-                "Vault resettato dall'amministratore: accedi con la "
-                "password temporanea ricevuta via email")
+        mode = self.recovery[user_id].get("mode") or "key"
+        if mode == "admin":
+            # Il segreto della copia di recupero lo aggiunge il manager
+            # (decifrato con la chiave master), solo per l'utente
+            # autenticato in HA proprietario del vault e con token valido.
+            return {"mode": "admin",
+                    "escrow_wrapped_private":
+                        record["escrow_wrapped_private"],
+                    "escrow_secret_encrypted":
+                        record["escrow_secret_encrypted"]}
         if record.get("recovery_questions") and \
                 record.get("recovery_mode") != "key":
             raise VaultError(
                 "Vault creato con le vecchie domande: accedi con il "
                 "codice per generare la chiave di recupero scaricabile")
-        return {"recovery_wrapped_private":
-                record["recovery_wrapped_private"]}
+        return {"mode": "key",
+                "recovery_wrapped_private":
+                    record["recovery_wrapped_private"]}
 
-    def reset_password(self, user_id: str, token: str, wrapped) -> dict:
+    def reset_password(self, user_id: str, token: str, wrapped,
+                       escrow_wrapped=None,
+                       escrow_secret_encrypted=None) -> dict:
+        """Nuova password sullo stesso vault: credenziali intatte."""
         self._check_token(user_id, token)
-        self.users[user_id]["wrapped_private"] = _wrapped(
-            wrapped, "wrapped_private")
+        record = self.users[user_id]
+        record["wrapped_private"] = _wrapped(wrapped, "wrapped_private")
+        if escrow_wrapped:
+            # Rotazione della copia di recupero dopo l'uso.
+            record["escrow_wrapped_private"] = _wrapped(
+                escrow_wrapped, "escrow_wrapped_private")
+            record["escrow_secret_encrypted"] = _blob(
+                escrow_secret_encrypted, "escrow_secret_encrypted", 2000)
+        record.pop("must_change_password", None)
         del self.recovery[user_id]  # monouso
         return {"ok": True}

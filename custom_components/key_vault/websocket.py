@@ -1,8 +1,9 @@
 """Comandi websocket Key Vault. Permessi lato server, per utente.
 
 Nessun comando restituisce dati di un altro utente: ognuno riceve solo le
-proprie credenziali e quelle condivise con lui, sempre cifrate. Nemmeno
-l'amministratore ha un percorso di lettura delle credenziali altrui.
+proprie credenziali e quelle condivise con lui, sempre cifrate. L'amministratore può solo
+forzare l'invio dell'email di recupero (stesso vault, mai azzerato):
+il link va all'utente e funziona solo col suo login HA.
 """
 
 from __future__ import annotations
@@ -50,18 +51,17 @@ def _handler(method: str):
             elif method == "recovery_payload":
                 result = await manager.async_recovery_payload(
                     user.id, payload.get("token") or "")
-            elif method in ("admin_users", "admin_reset"):
+            elif method in ("admin_users", "admin_force_recovery"):
                 if not user.is_admin:
                     raise VaultError("Solo un amministratore può farlo")
                 if method == "admin_users":
                     result = await manager.async_admin_users()
                 else:
-                    result = await manager.async_admin_reset(
-                        payload.get("target_user_id") or "", payload)
+                    result = await manager.async_admin_force_recovery(
+                        user.id, payload.get("target_user_id") or "")
             elif method == "reset_password":
                 result = await manager.async_reset_password(
-                    user.id, payload.get("token") or "",
-                    payload.get("wrapped_private"))
+                    user.id, payload.get("token") or "", payload)
             else:  # pragma: no cover
                 raise VaultError("Comando sconosciuto")
         except VaultError as err:
@@ -79,7 +79,7 @@ _COMMANDS = {
     "status": {}, "setup": {}, "update_wrapped": {}, "list": {},
     "save": {}, "sharing": {}, "delete": {}, "request_recovery": {},
     "recovery_payload": {}, "reset_password": {},
-    "admin_users": {}, "admin_reset": {},
+    "admin_users": {}, "admin_force_recovery": {},
 }
 
 
@@ -98,8 +98,9 @@ def async_register_websocket(hass: HomeAssistant) -> None:
                 vol.Optional("public_key"): dict,
                 vol.Optional("wrapped_private"): dict,
                 vol.Optional("recovery_wrapped_private"): dict,
+                vol.Optional("escrow_wrapped_private"): dict,
+                vol.Optional("escrow_secret"): str,
                 vol.Optional("wrapped_keys"): {str: str},
                 vol.Optional("pending"): [str],
                 vol.Optional("target_user_id"): str,
-                vol.Optional("temp_password"): str,
             }))

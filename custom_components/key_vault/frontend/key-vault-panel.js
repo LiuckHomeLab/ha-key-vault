@@ -1,4 +1,4 @@
-// Key Vault Panel v0.1.4
+// Key Vault Panel v0.1.5
 // Cifratura nel browser: codice utente -> PBKDF2 -> chiave privata RSA
 // cifrata; ogni credenziale ha una chiave AES propria, cifrata per il
 // proprietario e per chi riceve la condivisione. HA conserva solo cifrato.
@@ -42,18 +42,26 @@ async function unwrapPrivate(wrapped, secret) {
 
 // Recupero: chiave scaricabile generata nel browser al primo accesso.
 // HA non la conserva: cifra una seconda copia della chiave privata e
-// serve, insieme al link via email, per impostare un nuovo codice.
+// serve, insieme al link via email, per impostare una nuova password
+// sullo stesso vault. Terza copia: recupero amministratore, segreto
+// custodito da HA cifrato con chiave master separata; l'admin può
+// forzare l'email di recupero anche a chiave persa. Il vault non
+// viene mai azzerato.
 function newRecoveryKey() {
   const bytes = crypto.getRandomValues(new Uint8Array(32));
   const core = b64(bytes).replace(/\+/g, "-").replace(/\//g, "_")
     .replace(/=+$/, "");
   return "KV1-" + core.match(/.{1,4}/g).join("-");
 }
-function newTempPassword() {
-  const chars = "ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  const raw = [...bytes].map((b) => chars[b % chars.length]).join("");
-  return raw.match(/.{1,4}/g).join("-");
+function newEscrowSecret() {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  return b64(bytes).replace(/\+/g, "-").replace(/\//g, "_")
+    .replace(/=+$/, "");
+}
+async function escrowPayload(privateKey) {
+  const secret = newEscrowSecret();
+  return { escrow_secret: secret,
+           escrow_wrapped_private: await wrapPrivate(privateKey, secret) };
 }
 function recoveryKeySecret(text) {
   const match = String(text || "").match(
@@ -103,7 +111,8 @@ class KeyVaultPanel extends HTMLElement {
     this._search = ""; this._category = "Tutte"; this._detail = null;
     this._showSecretUntil = 0; this._lockTimer = null;
     this._setupDraft = null; this._pendingKey = null; this._adminUsers = null;
-    this._recoveryWrapped = null; this._recoveryToken =
+    this._recoveryWrapped = null; this._recoveryMode = "key";
+    this._recoveryEscrowSecret = ""; this._recoveryToken =
       new URLSearchParams(location.search).get("recovery") || "";
   }
   connectedCallback() { this._render(); }
@@ -127,10 +136,15 @@ class KeyVaultPanel extends HTMLElement {
     this._loading = true;
     try {
       this._status = await this._ws("status");
+      if (this._hass?.user?.is_admin) this._loadAdminUsers();
       if (this._recoveryToken) {
         const payload = await this._ws("recovery_payload",
           { token: this._recoveryToken });
-        this._recoveryWrapped = payload.recovery_wrapped_private;
+        this._recoveryMode = payload.mode || "key";
+        this._recoveryWrapped = payload.mode === "admin"
+          ? payload.escrow_wrapped_private
+          : payload.recovery_wrapped_private;
+        this._recoveryEscrowSecret = payload.escrow_secret || "";
         this._view = "recover";
       } else {
         this._view = this._status.my_vault ? "unlock" : "setup";
@@ -219,6 +233,7 @@ class KeyVaultPanel extends HTMLElement {
         wrapped_private: await wrapPrivate(pair.privateKey, password),
         recovery_wrapped_private: await wrapPrivate(
           pair.privateKey, recoveryKeySecret(key)),
+        ...(await escrowPayload(pair.privateKey)),
       },
     };
     this._view = "recovery-key";
@@ -272,10 +287,20 @@ class KeyVaultPanel extends HTMLElement {
     }
     this._pendingKey = null;
     this._status = await this._ws("status");
+    await this._ensureEscrow();
     await this._refreshItems();
     this._view = "list"; this._armLock();
     this._say(pending.action === "setup" ? "Vault creato"
       : "Nuova chiave di recupero attiva");
+  }
+
+  // Vault creati prima del recupero amministratore: al primo sblocco
+  // col codice si crea la copia di recupero, vault invariato.
+  async _ensureEscrow() {
+    if (!this._privateKey || this._status?.my_vault?.has_escrow) return;
+    await this._ws("update_wrapped",
+      await escrowPayload(this._privateKey));
+    this._status = await this._ws("status");
   }
 
   async _unlock() {
@@ -294,6 +319,7 @@ class KeyVaultPanel extends HTMLElement {
       await this._newRecoveryKey("migrate");
       return;
     }
+    await this._ensureEscrow();
     await this._refreshItems();
     this._view = "list"; this._armLock(); this._render();
   }
@@ -322,38 +348,22 @@ class KeyVaultPanel extends HTMLElement {
     try {
       const { users } = await this._ws("admin_users");
       this._adminUsers = users;
-      if (this._view === "list") this._render();
+      if (["list", "unlock"].includes(this._view)) this._render();
     } catch (_) { this._adminUsers = []; }
   }
 
-  async _adminReset(user) {
+  async _adminForceRecovery(user) {
     if (!confirm(
-      `Resettare il vault di ${user.name}?\n\n` +
-      "Codice e chiave persi = credenziali cifrate irrecuperabili: " +
-      "verranno eliminate e chi gli aveva condiviso qualcosa dovrà " +
-      "condividerlo di nuovo. Riceverà una password temporanea via " +
-      "email e dovrà cambiarla al primo accesso."))
+      `Inviare a ${user.name} l'email per impostare una nuova ` +
+      "password?\n\nIl vault resta lo stesso: credenziali e " +
+      "condivisioni non vengono toccate e non serve la chiave di " +
+      "recupero scaricabile. Il link scade tra 30 minuti, è " +
+      "monouso e funziona solo accedendo a Home Assistant come " +
+      `${user.name}.`))
       return;
-    const pair = await subtle().generateKey(
-      { name: "RSA-OAEP", modulusLength: 2048,
-        publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
-      true, ["encrypt", "decrypt"]);
-    const publicJwk = await subtle().exportKey("jwk", pair.publicKey);
-    const tempPassword = newTempPassword();
-    // Segreto di recupero provvisorio, scartato: la vera chiave la
-    // genera l'utente al cambio obbligatorio.
-    const throwaway = newRecoveryKey();
-    const result = await this._ws("admin_reset", {
-      target_user_id: user.id,
-      temp_password: tempPassword,
-      public_key: { kty: publicJwk.kty, n: publicJwk.n, e: publicJwk.e },
-      wrapped_private: await wrapPrivate(pair.privateKey, tempPassword),
-      recovery_wrapped_private: await wrapPrivate(
-        pair.privateKey, recoveryKeySecret(throwaway)),
-    });
-    this._adminUsers = null;
-    await this._loadAdminUsers();
-    this._say(`Password temporanea inviata a ` +
+    const result = await this._ws("admin_force_recovery",
+      { target_user_id: user.id });
+    this._say(`Email di recupero inviata a ` +
       `${result.email_hint || user.name}`);
   }
 
@@ -364,12 +374,15 @@ class KeyVaultPanel extends HTMLElement {
 
   async _recover() {
     const root = this.shadowRoot;
-    const secret = recoveryKeySecret(
-      root.querySelector("#recover-key").value);
+    const adminMode = this._recoveryMode === "admin";
+    const secret = adminMode ? this._recoveryEscrowSecret
+      : recoveryKeySecret(root.querySelector("#recover-key").value);
     const password = root.querySelector("#recover-password").value;
     const confirm = root.querySelector("#recover-confirm").value;
-    if (!secret) throw new Error(
-      "Inserisci la chiave di recupero scaricata al primo accesso");
+    if (!secret) throw new Error(adminMode
+      ? "Link di recupero non valido: chiedi all'amministratore di " +
+        "inviarne uno nuovo"
+      : "Inserisci la chiave di recupero scaricata al primo accesso");
     if (password.length < 8)
       throw new Error("Il nuovo codice deve avere almeno 8 caratteri");
     if (password !== confirm) throw new Error("I codici non coincidono");
@@ -377,11 +390,15 @@ class KeyVaultPanel extends HTMLElement {
     try {
       privateKey = await unwrapPrivate(this._recoveryWrapped, secret);
     } catch (_) {
-      throw new Error("Chiave di recupero non corretta per questo vault");
+      throw new Error(adminMode
+        ? "Recupero non riuscito: chiedi un nuovo link"
+        : "Chiave di recupero non corretta per questo vault");
     }
     await this._ws("reset_password", {
       token: this._recoveryToken,
       wrapped_private: await wrapPrivate(privateKey, password),
+      // Rotazione della copia di recupero dopo l'uso.
+      ...(await escrowPayload(privateKey)),
     });
     this._recoveryToken = "";
     history.replaceState(null, "", location.pathname);
@@ -389,7 +406,11 @@ class KeyVaultPanel extends HTMLElement {
     this._privateKey = privateKey;
     await this._refreshItems();
     this._view = "list"; this._armLock();
-    this._say("Nuovo codice impostato. La chiave di recupero resta la stessa.");
+    this._say(adminMode
+      ? "Nuova password impostata, vault invariato. Scarica una " +
+        "nuova chiave di recupero dal box Sicurezza."
+      : "Nuova password impostata, vault invariato. La chiave di " +
+        "recupero resta la stessa.");
   }
 
   async _saveItem() {
@@ -495,10 +516,11 @@ class KeyVaultPanel extends HTMLElement {
     return `
       <div class="center"><div class="big">🗝️</div>
       <h2>Chiave di recupero</h2>
-      <p class="muted">${intro} Se dimentichi il codice, per rientrare
-      ti serviranno il link via email <b>e</b> questa chiave. Non viene
-      salvata in Home Assistant: se la perdi e dimentichi il codice, le
-      credenziali non sono recuperabili.</p>
+      <p class="muted">${intro} Se dimentichi la password, per
+      rientrare ti serviranno il link via email <b>e</b> questa chiave.
+      Non viene salvata in Home Assistant. Se perdi anche la chiave,
+      un amministratore può forzare l'invio dell'email di recupero:
+      in ogni caso il vault resta lo stesso, non viene mai azzerato.</p>
       <div class="warn"><b>${esc(pending.key)}</b></div>
       <button class="btn" data-act="download-key">
         ⬇️ Scarica la chiave</button>
@@ -560,24 +582,31 @@ class KeyVaultPanel extends HTMLElement {
         Hai dimenticato il codice?</button>
       ${this._status?.recovery_email_configured ? `<p class="muted">Ti
       invieremo un link via email: poi ti servirà la chiave di recupero
-      scaricata al primo accesso.</p>` : `<p class="muted">⚠ Recupero via
+      scaricata al primo accesso. Se hai perso anche la chiave, un
+      amministratore può forzare l'invio dell'email: il vault resta
+      lo stesso.</p>` : `<p class="muted">⚠ Recupero via
       email non attivo per te: un amministratore deve associare la tua
-      entità email nelle opzioni di Key Vault.</p>`}</div>`;
+      entità email nelle opzioni di Key Vault.</p>`}
+      ${this._adminHtml()}</div>`;
     else if (this._view === "recover") body = `
       <div class="center"><div class="big">✉️</div>
       <h2>Recupera l'accesso</h2>
-      <p class="muted">Carica il file della chiave di recupero oppure
-      incollala qui, poi imposta un nuovo codice.</p>
+      ${this._recoveryMode === "admin" ? `<p class="muted">Un
+      amministratore ha avviato il recupero: imposta una nuova
+      password. Il vault e le credenziali restano gli stessi, non
+      serve la chiave di recupero scaricabile.</p>` : `<p class="muted">
+      Carica il file della chiave di recupero oppure incollala qui,
+      poi imposta una nuova password. Il vault resta lo stesso.</p>
       <label>File della chiave
         <input id="recover-file" type="file" accept=".txt,text/plain"></label>
       <label>Chiave di recupero
         <textarea id="recover-key" rows="3"
-          placeholder="KV1-…"></textarea></label>
-      <label>Nuovo codice (minimo 8 caratteri)
+          placeholder="KV1-…"></textarea></label>`}
+      <label>Nuova password (minimo 8 caratteri)
         <input id="recover-password" type="password"></label>
-      <label>Conferma nuovo codice
+      <label>Conferma nuova password
         <input id="recover-confirm" type="password"></label>
-      <button class="btn" data-act="recover">Imposta nuovo codice</button>
+      <button class="btn" data-act="recover">Imposta nuova password</button>
       </div>`;
     else if (this._view === "list") body = this._listHtml();
     else if (this._view === "detail") body = this._detailHtml();
@@ -684,23 +713,25 @@ class KeyVaultPanel extends HTMLElement {
 
   _adminHtml() {
     if (!this._hass?.user?.is_admin) return "";
-    const users = (this._adminUsers || []).filter(
-      (u) => u.id !== this._status.me && u.has_vault);
+    const users = (this._adminUsers || []).filter((u) => u.has_vault);
     return `<div class="box"><h3>Amministrazione</h3>
-      <p class="muted">Se un utente ha perso codice e chiave di
-      recupero, resetta il suo vault: riceverà una password temporanea
-      via email e dovrà cambiarla al primo accesso. Le sue credenziali
-      cifrate, irrecuperabili, verranno eliminate.</p>
+      <p class="muted">Se un utente ha perso password e chiave di
+      recupero, forza l'invio dell'email per impostare una nuova
+      password: <b>il vault resta lo stesso</b>, credenziali e
+      condivisioni non vengono toccate. Il link scade tra 30 minuti,
+      è monouso e funziona solo accedendo a Home Assistant come
+      quell'utente.</p>
       ${users.map((u) => `<div class="share-row">
-        <div><b>${esc(u.name)}</b><br><small class="muted">
+        <div><b>${esc(u.name)}${u.id === this._status?.me ? " (tu)" : ""}</b><br><small class="muted">
           ${esc(u.email || "nessuna email")}
-          ${u.must_change_password ? " · reset in attesa di primo accesso" : ""}
+          ${u.has_escrow ? "" :
+            " · ⚠ recupero admin da attivare: deve accedere una volta col codice"}
           ${u.recovery_email_configured ? "" :
             " · ⚠ entità email non associata"}</small></div>
-        <button class="btn small ghost" data-act="admin-reset"
-          data-user="${u.id}">Resetta vault</button>
+        <button class="btn small ghost" data-act="admin-force"
+          data-user="${u.id}">Invia email di recupero</button>
       </div>`).join("") ||
-        `<p class="muted">Nessun altro utente con vault attivo.</p>`}
+        `<p class="muted">Nessun utente con vault attivo.</p>`}
       </div>`;
   }
 
@@ -828,10 +859,10 @@ class KeyVaultPanel extends HTMLElement {
         this._downloadRecoveryKey(); return;
       } else if (act === "confirm-key") await this._confirmRecoveryKey();
       else if (act === "forced-change") await this._forcedChange();
-      else if (act === "admin-reset") {
+      else if (act === "admin-force") {
         const user = (this._adminUsers || []).find(
           (u) => u.id === el.dataset.user);
-        if (user) await this._adminReset(user);
+        if (user) await this._adminForceRecovery(user);
         return;
       }
       if (this._privateKey) this._armLock();
@@ -904,6 +935,6 @@ class KeyVaultPanel extends HTMLElement {
       .toolbar{grid-template-columns:1fr auto}}`;
   }
 }
-const PANEL_TAG = "key-vault-panel-0-1-4";
+const PANEL_TAG = "key-vault-panel-0-1-5";
 if (!customElements.get(PANEL_TAG))
   customElements.define(PANEL_TAG, KeyVaultPanel);

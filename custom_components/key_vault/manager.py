@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-import copy
 import logging
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
+
+from cryptography.fernet import Fernet, InvalidToken
 
 from .const import DOMAIN, STORAGE_KEY, STORAGE_VERSION
 from .vault import VaultData, VaultError
@@ -23,10 +24,35 @@ class KeyVaultManager:
         self.hass = hass
         self.options = options or {}
         self._store = Store(hass, STORAGE_VERSION, STORAGE_KEY)
+        # Chiave master separata dai dati del vault: cifra i segreti
+        # delle copie di recupero amministratore. Chi accede ai backup
+        # completi di HA potrebbe in teoria ricostruire: è il prezzo
+        # perché l'admin possa forzare il recupero sullo stesso vault
+        # anche a chiave persa (dichiarato in README e pannello).
+        self._master_store = Store(
+            hass, STORAGE_VERSION, f"{STORAGE_KEY}.master")
+        self._fernet: Fernet | None = None
         self.data = VaultData()
 
     async def async_start(self) -> None:
         self.data = VaultData(await self._store.async_load() or {})
+        master = await self._master_store.async_load() or {}
+        key = master.get("key") or ""
+        if not key:
+            key = Fernet.generate_key().decode()
+            await self._master_store.async_save({"key": key})
+        self._fernet = Fernet(key.encode())
+
+    def _encrypt_escrow_secret(self, payload: dict) -> dict:
+        """Segreto copia di recupero: mai in chiaro nello storage."""
+        payload = dict(payload or {})
+        secret = str(payload.pop("escrow_secret", "") or "")
+        if secret:
+            if self._fernet is None:
+                raise VaultError("Key Vault non ancora avviata")
+            payload["escrow_secret_encrypted"] = self._fernet.encrypt(
+                secret.encode()).decode()
+        return payload
 
     async def _save(self) -> None:
         await self._store.async_save(self.data.as_dict())
@@ -48,12 +74,14 @@ class KeyVaultManager:
         }
 
     async def async_setup_user(self, user_id, payload):
-        result = self.data.setup_user(user_id, payload)
+        result = self.data.setup_user(
+            user_id, self._encrypt_escrow_secret(payload))
         await self._save()
         return result
 
     async def async_update_wrapped(self, user_id, payload):
-        result = self.data.update_wrapped(user_id, payload)
+        result = self.data.update_wrapped(
+            user_id, self._encrypt_escrow_secret(payload))
         await self._save()
         return result
 
@@ -80,38 +108,90 @@ class KeyVaultManager:
         entities = self.options.get("recovery_entities") or {}
         return str(entities.get(user_id) or "").strip()
 
-    async def async_request_recovery(self, user_id):
+    async def _send_recovery_email(self, user_id, email, title, message):
         entity_id = self._recovery_entity(user_id)
         service = str(self.options.get("recovery_notify_service") or "")
-        if not entity_id and "." not in service:
-            raise VaultError(
-                "Recupero via email non attivo per te: un amministratore "
-                "deve associare la tua entità email nelle opzioni di "
-                "Key Vault")
-        token, email = self.data.create_recovery_token(user_id)
-        await self._save()
-        base = (self.hass.config.external_url
-                or self.hass.config.internal_url or "").rstrip("/")
-        link = f"{base}/key-vault?recovery={token}"
-        title = "Key Vault — recupero accesso"
-        message = (
-            "Hai chiesto di recuperare l'accesso al tuo Key Vault.\n\n"
-            f"Apri questo link entro 30 minuti:\n{link}\n\n"
-            "Per impostare un nuovo codice ti servirà la chiave di "
-            "recupero che hai scaricato al primo accesso. Se non hai "
-            "chiesto tu il recupero, ignora questa email.")
         if entity_id:
             # SMTP attuale di HA: entità notify per destinatario.
             await self.hass.services.async_call(
                 "notify", "send_message",
                 {"title": title, "message": message},
                 target={"entity_id": entity_id}, blocking=True)
-        else:
+        elif "." in service:
             # Fallback legacy: servizio tipo notify.smtp con target email.
             domain, name = service.split(".", 1)
             await self.hass.services.async_call(domain, name, {
                 "title": title, "message": message, "target": [email],
             }, blocking=True)
+        else:
+            raise VaultError(
+                "Recupero via email non attivo per questo utente: un "
+                "amministratore deve associare la sua entità email "
+                "nelle opzioni di Key Vault")
+
+    def _check_email_configured(self, user_id):
+        if not self._recovery_entity(user_id) and "." not in str(
+                self.options.get("recovery_notify_service") or ""):
+            raise VaultError(
+                "Recupero via email non attivo per questo utente: un "
+                "amministratore deve associare la sua entità email "
+                "nelle opzioni di Key Vault")
+
+    def _recovery_link(self, token):
+        base = (self.hass.config.external_url
+                or self.hass.config.internal_url or "").rstrip("/")
+        return f"{base}/key-vault?recovery={token}"
+
+    async def async_request_recovery(self, user_id):
+        self._check_email_configured(user_id)
+        token, email = self.data.create_recovery_token(user_id, "key")
+        await self._save()
+        message = (
+            "Hai chiesto di recuperare l'accesso al tuo Key Vault.\n\n"
+            f"Apri questo link entro 30 minuti:\n"
+            f"{self._recovery_link(token)}\n\n"
+            "Accedi a Home Assistant con il tuo utente, carica la "
+            "chiave di recupero che hai scaricato al primo accesso e "
+            "imposta una nuova password: il vault e le credenziali "
+            "restano gli stessi. Se non hai chiesto tu il recupero, "
+            "ignora questa email.")
+        await self._send_recovery_email(
+            user_id, email, "Key Vault — recupero accesso", message)
+        return {"ok": True, "email_hint": _mask_email(email)}
+
+    async def async_admin_force_recovery(self, admin_id, target_user_id):
+        """Admin forza l'email di recupero: stesso vault, mai azzerato.
+
+        Il link va all'email dell'utente e funziona solo accedendo a
+        HA come quell'utente, entro 30 minuti, una volta sola. Non
+        serve la chiave scaricabile (scenario chiave persa).
+        """
+        self._check_email_configured(target_user_id)
+        token, email = self.data.create_recovery_token(
+            target_user_id, "admin")
+        await self._save()
+        message = (
+            "Un amministratore ha avviato il recupero del tuo Key "
+            "Vault.\n\n"
+            f"Apri questo link entro 30 minuti:\n"
+            f"{self._recovery_link(token)}\n\n"
+            "Accedi a Home Assistant con il tuo utente e imposta una "
+            "nuova password: il vault e le credenziali restano gli "
+            "stessi, non serve la chiave di recupero scaricabile. "
+            "Se non hai chiesto tu il recupero, ignora questa email "
+            "e avvisa l'amministratore.")
+        try:
+            await self._send_recovery_email(
+                target_user_id, email,
+                "Key Vault — recupero avviato dall'amministratore",
+                message)
+        except Exception:
+            self.data.recovery.pop(target_user_id, None)
+            await self._save()
+            raise
+        _LOGGER.warning(
+            "Key Vault: recupero forzato da admin %s per utente %s",
+            admin_id, target_user_id)
         return {"ok": True, "email_hint": _mask_email(email)}
 
     async def async_admin_users(self):
@@ -123,64 +203,33 @@ class KeyVaultManager:
                 "id": user["id"], "name": user["name"],
                 "has_vault": bool(record),
                 "email": record.get("email", "") if record else "",
-                "must_change_password": bool(
-                    record and record.get("must_change_password")),
+                "has_escrow": bool(
+                    record and record.get("escrow_wrapped_private")),
                 "recovery_email_configured": bool(
                     self._recovery_entity(user["id"])
                     or self.options.get("recovery_notify_service")),
             })
         return {"users": out}
 
-    async def async_admin_reset(self, target_user_id, payload):
-        entity_id = self._recovery_entity(target_user_id)
-        service = str(self.options.get("recovery_notify_service") or "")
-        if not entity_id and "." not in service:
-            raise VaultError(
-                "Recupero via email non attivo per questo utente: "
-                "associa prima la sua entità email nelle opzioni")
-        temp_password = str(payload.get("temp_password") or "")
-        if len(temp_password) < 12:
-            raise VaultError("Password temporanea non valida")
-        snapshot = copy.deepcopy(self.data.as_dict())
-        result = self.data.admin_reset(target_user_id, payload)
-        email = result["email"]
-        title = "Key Vault — password temporanea"
-        message = (
-            "Un amministratore ha resettato il tuo Key Vault perché "
-            "codice e chiave di recupero erano persi.\n\n"
-            f"Password temporanea: {temp_password}\n\n"
-            "Apri Key Vault, sblocca con questa password e imposta "
-            "subito un nuovo codice scaricando la nuova chiave di "
-            "recupero. Le credenziali del vecchio vault, cifrate con "
-            "il vecchio codice, non erano recuperabili e sono state "
-            "eliminate: chi ti aveva condiviso qualcosa dovrà "
-            "condividerlo di nuovo.")
-        try:
-            if entity_id:
-                await self.hass.services.async_call(
-                    "notify", "send_message",
-                    {"title": title, "message": message},
-                    target={"entity_id": entity_id}, blocking=True)
-            else:
-                domain, name = service.split(".", 1)
-                await self.hass.services.async_call(domain, name, {
-                    "title": title, "message": message,
-                    "target": [email],
-                }, blocking=True)
-        except Exception as err:  # noqa: BLE001
-            # Invio fallito: il vecchio vault resta com'era.
-            from .vault import VaultData as _VD
-            self.data = _VD(snapshot)
-            raise VaultError(
-                f"Invio email fallito, reset annullato: {err}") from err
-        await self._save()
-        return {"ok": True, "email_hint": _mask_email(email)}
-
     async def async_recovery_payload(self, user_id, token):
-        return self.data.recovery_payload(user_id, token)
+        payload = self.data.recovery_payload(user_id, token)
+        if payload.get("mode") == "admin":
+            encrypted = payload.pop("escrow_secret_encrypted")
+            try:
+                payload["escrow_secret"] = self._fernet.decrypt(
+                    encrypted.encode()).decode()
+            except (InvalidToken, AttributeError) as err:
+                raise VaultError(
+                    "Copia di recupero non leggibile: contatta "
+                    "l'amministratore") from err
+        return payload
 
-    async def async_reset_password(self, user_id, token, wrapped):
-        result = self.data.reset_password(user_id, token, wrapped)
+    async def async_reset_password(self, user_id, token, payload):
+        payload = self._encrypt_escrow_secret(payload)
+        result = self.data.reset_password(
+            user_id, token, payload.get("wrapped_private"),
+            payload.get("escrow_wrapped_private"),
+            payload.get("escrow_secret_encrypted"))
         await self._save()
         return result
 

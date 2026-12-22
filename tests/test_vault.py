@@ -17,6 +17,8 @@ def make_user(data, uid):
         "public_key": {"kty": "RSA", "n": "abc", "e": "AQAB"},
         "wrapped_private": WRAPPED,
         "recovery_wrapped_private": WRAPPED,
+        "escrow_wrapped_private": WRAPPED,
+        "escrow_secret_encrypted": "segreto-cifrato",
     })
 
 
@@ -66,7 +68,8 @@ def test_recovery_token_single_use():
     token, email = data.create_recovery_token("luca")
     assert email == "luca@esempio.it"
     payload = data.recovery_payload("luca", token)
-    assert payload == {"recovery_wrapped_private": WRAPPED}
+    assert payload == {"mode": "key",
+                       "recovery_wrapped_private": WRAPPED}
     assert data.my_vault("luca")["recovery_mode"] == "key"
     data.reset_password("luca", token, WRAPPED)
     try:
@@ -112,7 +115,7 @@ def test_email_required_and_legacy_migration():
     assert data.recovery_payload("vecchio", token)
 
 
-def test_admin_reset_forced_change():
+def test_admin_force_recovery_same_vault():
     data = VaultData()
     make_user(data, "luca")
     make_user(data, "anna")
@@ -123,38 +126,52 @@ def test_admin_reset_forced_change():
     data.save_item("luca", {"item_id": "l1", "iv": "aXY=", "ct": "Y2lwaGVy",
                             "wrapped_keys": {"luca": "blob-luca"},
                             "pending": ["anna"]})
-    result = data.admin_reset("luca", {
-        "public_key": {"kty": "RSA", "n": "xyz", "e": "AQAB"},
+    before = {k: dict(v) for k, v in data.items.items()}
+    # Admin forza email: token mode admin, payload copia di recupero.
+    token, email = data.create_recovery_token("luca", "admin")
+    assert email == "luca@esempio.it"
+    payload = data.recovery_payload("luca", token)
+    assert payload["mode"] == "admin"
+    assert payload["escrow_wrapped_private"] == WRAPPED
+    # Nuova password sullo stesso vault: nulla azzerato.
+    data.reset_password("luca", token, WRAPPED, WRAPPED, "nuovo-cifrato")
+    assert data.items == before
+    assert data.users["luca"]["escrow_secret_encrypted"] == "nuovo-cifrato"
+    assert data.my_vault("luca")["has_escrow"]
+    assert len(data.list_items("luca", {"anna": "Anna"})) == 2
+    # Token monouso anche in mode admin.
+    try:
+        data.recovery_payload("luca", token)
+    except VaultError:
+        pass
+    else:
+        raise AssertionError("token monouso atteso")
+    # Vault senza copia di recupero: admin non puo' forzare finche'
+    # l'utente non accede una volta col codice (migrazione).
+    data.users["vecchio"] = {
+        "public_key": {"kty": "RSA", "n": "abc", "e": "AQAB"},
         "wrapped_private": WRAPPED,
-        "recovery_wrapped_private": WRAPPED})
-    assert result["email"] == "luca@esempio.it"
-    # Credenziali proprie eliminate, rimossa dalle condivisioni altrui.
-    assert "l1" not in data.items
-    assert data.items["a1"]["wrapped_keys"] == {"anna": "blob-anna"}
-    assert data.my_vault("luca")["must_change_password"]
-    # Bloccato finche' non cambia codice + nuova chiave insieme.
-    for fn in (lambda: data.list_items("luca", {}),
-               lambda: data.create_recovery_token("luca") and
-               data.recovery_payload(
-                   "luca", data.create_recovery_token("luca")[0])):
-        try:
-            fn()
-        except VaultError:
-            pass
-        else:
-            raise AssertionError("blocco cambio obbligatorio atteso")
-    data.update_wrapped("luca", {"wrapped_private": WRAPPED})
-    assert data.my_vault("luca")["must_change_password"]
-    data.update_wrapped("luca", {"wrapped_private": WRAPPED,
-                                 "recovery_wrapped_private": WRAPPED})
-    assert not data.my_vault("luca")["must_change_password"]
-    assert data.my_vault("luca")["recovery_mode"] == "key"
-    assert data.list_items("luca", {}) == []
+        "recovery_wrapped_private": WRAPPED,
+        "email": "vecchio@esempio.it", "recovery_mode": "key",
+    }
+    assert not data.my_vault("vecchio")["has_escrow"]
+    try:
+        data.create_recovery_token("vecchio", "admin")
+    except VaultError:
+        pass
+    else:
+        raise AssertionError("escrow mancante atteso")
+    data.update_wrapped("vecchio", {
+        "escrow_wrapped_private": WRAPPED,
+        "escrow_secret_encrypted": "cifrato"})
+    assert data.my_vault("vecchio")["has_escrow"]
+    token, _ = data.create_recovery_token("vecchio", "admin")
+    assert data.recovery_payload("vecchio", token)["mode"] == "admin"
 
 
 if __name__ == "__main__":
     test_private_share_revoke_pending()
     test_recovery_token_single_use()
     test_email_required_and_legacy_migration()
-    test_admin_reset_forced_change()
+    test_admin_force_recovery_same_vault()
     print("test_vault OK")

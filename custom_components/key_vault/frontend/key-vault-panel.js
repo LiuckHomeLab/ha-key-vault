@@ -1,4 +1,4 @@
-// Key Vault Panel v0.1.12
+// Key Vault Panel v0.1.13
 // Cifratura nel browser: codice utente -> PBKDF2 -> chiave privata RSA
 // cifrata; ogni credenziale ha una chiave AES propria, cifrata per il
 // proprietario e per chi riceve la condivisione. HA conserva solo cifrato.
@@ -822,8 +822,9 @@ class KeyVaultPanel extends HTMLElement {
       <button class="btn grad" data-act="unlock">Sblocca</button>
       ${this._status?.my_vault?.fingerprint_unlock &&
         this._status?.fingerprint_available ? `<button
-        class="btn ghost with-icon" data-act="fingerprint-unlock">
-        ${FINGERPRINT_ICON}<span>Sblocca con impronta</span></button>
+        class="btn ghost with-icon fingerprint-only"
+        data-act="fingerprint-unlock" aria-label="Sblocca con impronta"
+        title="Sblocca con impronta">${FINGERPRINT_ICON}</button>
       <p class="muted">Si apre Habix Confirm: conferma con
       l'impronta e torni qui, vault sbloccato.</p>` : ""}
       <p class="center-link"><button class="link"
@@ -1553,6 +1554,8 @@ class KeyVaultPanel extends HTMLElement {
     .btn.with-icon{display:flex;align-items:center;justify-content:center;
       gap:9px}
     .btn.with-icon svg{width:22px;height:22px;flex:none;color:#4cc3e8}
+    .btn.fingerprint-only{padding:10px 16px}
+    .btn.fingerprint-only svg{width:40px;height:40px}
     .btn.danger{width:100%;margin-top:14px;background:transparent;
       color:#ff8a8a;border:1px solid #5a2b2b;box-shadow:none}
     .link{background:none;border:0;color:#4cc3e8;cursor:pointer;
@@ -1714,6 +1717,6 @@ class KeyVaultPanel extends HTMLElement {
       .wrap{padding:12px 12px 40px}}`;
   }
 }
-const PANEL_TAG = "key-vault-panel-0-1-12";
+const PANEL_TAG = "key-vault-panel-0-1-13";
 if (!customElements.get(PANEL_TAG))
   customElements.define(PANEL_TAG, KeyVaultPanel);

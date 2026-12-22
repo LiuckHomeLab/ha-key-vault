@@ -1,4 +1,4 @@
-// Key Vault Panel v0.1.11
+// Key Vault Panel v0.1.12
 // Cifratura nel browser: codice utente -> PBKDF2 -> chiave privata RSA
 // cifrata; ogni credenziale ha una chiave AES propria, cifrata per il
 // proprietario e per chi riceve la condivisione. HA conserva solo cifrato.
@@ -22,6 +22,14 @@ const PLACE_ICONS = {
 const PIN_ICON = '<svg viewBox="0 0 24 24" fill="none" ' +
   'stroke="currentColor" stroke-width="2"><path d="M12 21s-7-5.5-7-11a7 7 0 0 1 14 0c0 5.5-7 11-7 11z"/>' +
   '<circle cx="12" cy="10" r="2.6"/></svg>';
+const FINGERPRINT_ICON = '<svg viewBox="0 0 24 24" fill="none" ' +
+  'stroke="currentColor" stroke-width="1.9" stroke-linecap="round" ' +
+  'aria-hidden="true"><path d="M6.2 5.2A9 9 0 0 1 21 12c0 2.5-.4 4.8-1.2 7"/>' +
+  '<path d="M3.6 8.6A9 9 0 0 0 3 12c0 1.8.2 3.5.7 5.1"/>' +
+  '<path d="M12 6.5A5.5 5.5 0 0 1 17.5 12c0 2.9-.5 5.6-1.5 8.2"/>' +
+  '<path d="M6.5 12a5.5 5.5 0 0 1 1-3.2M6.8 15.5c.2 1.6.6 3.1 1.2 4.6"/>' +
+  '<path d="M12 9.8A2.2 2.2 0 0 1 14.2 12c0 3-.4 5.9-1.3 8.7"/>' +
+  '<path d="M9.9 11.2c-.1.3-.1.5-.1.8 0 2.4.3 4.7 1 6.9"/></svg>';
 const placeTileHtml = (place, big = false) => {
   const known = DEFAULT_PLACES.includes(place);
   const cls = known ? `t-place-${place.toLowerCase()}` : "t-altro";
@@ -814,8 +822,8 @@ class KeyVaultPanel extends HTMLElement {
       <button class="btn grad" data-act="unlock">Sblocca</button>
       ${this._status?.my_vault?.fingerprint_unlock &&
         this._status?.fingerprint_available ? `<button
-        class="btn ghost" data-act="fingerprint-unlock">
-        Sblocca con impronta</button>
+        class="btn ghost with-icon" data-act="fingerprint-unlock">
+        ${FINGERPRINT_ICON}<span>Sblocca con impronta</span></button>
       <p class="muted">Si apre Habix Confirm: conferma con
       l'impronta e torni qui, vault sbloccato.</p>` : ""}
       <p class="center-link"><button class="link"
@@ -1141,10 +1149,11 @@ class KeyVaultPanel extends HTMLElement {
         <p class="muted">Generando una nuova chiave, quella scaricata
         prima smette di valere. Il vault resta sempre lo stesso.</p>
         <div class="row-btns">
-          <button class="btn small ghost" data-act="toggle-fingerprint">
+          <button class="btn small ghost with-icon"
+            data-act="toggle-fingerprint">${FINGERPRINT_ICON}<span>
             ${this._status.my_vault?.fingerprint_unlock
               ? "Disattiva sblocco con impronta"
-              : "Attiva sblocco con impronta"}</button>
+              : "Attiva sblocco con impronta"}</span></button>
         </div>
         <p class="muted">${this._status.fingerprint_available
           ? "Telefono Habix Confirm abbinato: dopo l'attivazione, " +
@@ -1541,6 +1550,9 @@ class KeyVaultPanel extends HTMLElement {
     .btn.ghost{background:#1b2633;color:#fff;border:1px solid #2b3a4a;
       box-shadow:none}
     .btn.small{width:auto;padding:9px 14px;margin-top:0;font-size:14px}
+    .btn.with-icon{display:flex;align-items:center;justify-content:center;
+      gap:9px}
+    .btn.with-icon svg{width:22px;height:22px;flex:none;color:#4cc3e8}
     .btn.danger{width:100%;margin-top:14px;background:transparent;
       color:#ff8a8a;border:1px solid #5a2b2b;box-shadow:none}
     .link{background:none;border:0;color:#4cc3e8;cursor:pointer;
@@ -1702,6 +1714,6 @@ class KeyVaultPanel extends HTMLElement {
       .wrap{padding:12px 12px 40px}}`;
   }
 }
-const PANEL_TAG = "key-vault-panel-0-1-11";
+const PANEL_TAG = "key-vault-panel-0-1-12";
 if (!customElements.get(PANEL_TAG))
   customElements.define(PANEL_TAG, KeyVaultPanel);

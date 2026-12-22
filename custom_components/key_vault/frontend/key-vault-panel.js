@@ -1,4 +1,4 @@
-// Key Vault Panel v0.1.2
+// Key Vault Panel v0.1.3
 // Cifratura nel browser: codice utente -> PBKDF2 -> chiave privata RSA
 // cifrata; ogni credenziale ha una chiave AES propria, cifrata per il
 // proprietario e per chi riceve la condivisione. HA conserva solo cifrato.
@@ -427,6 +427,12 @@ class KeyVaultPanel extends HTMLElement {
 
   _render() {
     const root = this.shadowRoot;
+    // Conserva quanto già digitato: un errore di validazione ridisegna
+    // il pannello e non deve cancellare i campi compilati.
+    const typed = new Map();
+    root.querySelectorAll("input[id], select[id], textarea[id]")
+      .forEach((field) => typed.set(field.id,
+        { value: field.value, checked: field.checked }));
     let body = "";
     if (this._view === "loading") body = `<p class="muted">Caricamento…</p>`;
     else if (this._view === "setup") body = `
@@ -494,6 +500,12 @@ class KeyVaultPanel extends HTMLElement {
         <main>${body}</main>
         ${this._toast ? `<div class="toast">${esc(this._toast)}</div>` : ""}
       </div>`;
+    typed.forEach((saved, id) => {
+      const field = root.querySelector(`#${CSS.escape(id)}`);
+      if (!field) return;
+      field.value = saved.value;
+      if (field.type === "checkbox") field.checked = saved.checked;
+    });
     this._syncMenu();
     root.querySelectorAll("[data-act]").forEach((el) =>
       el.addEventListener("click", () => this._action(el)));
@@ -752,6 +764,6 @@ class KeyVaultPanel extends HTMLElement {
       .toolbar{grid-template-columns:1fr auto}}`;
   }
 }
-const PANEL_TAG = "key-vault-panel-0-1-2";
+const PANEL_TAG = "key-vault-panel-0-1-3";
 if (!customElements.get(PANEL_TAG))
   customElements.define(PANEL_TAG, KeyVaultPanel);

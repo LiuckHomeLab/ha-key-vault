@@ -1,9 +1,40 @@
-// Key Vault Panel v0.1.7
+// Key Vault Panel v0.1.8
 // Cifratura nel browser: codice utente -> PBKDF2 -> chiave privata RSA
 // cifrata; ogni credenziale ha una chiave AES propria, cifrata per il
 // proprietario e per chi riceve la condivisione. HA conserva solo cifrato.
 const ITERATIONS = 600000;
 const CATEGORIES = ["Casa", "Banca", "Web", "PIN", "Lavoro", "Altro"];
+// Restyling Habix (render approvato 22/12/2026): tile colorata per
+// categoria con icone SVG a linea, niente emoji chiave/PIN.
+const CATEGORY_ICONS = {
+  Casa: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 11 12 3l9 8"/><path d="M5 10v10h14V10"/></svg>',
+  Banca: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9 12 4l9 5"/><path d="M5 10v8M10 10v8M14 10v8M19 10v8M3 20h18"/></svg>',
+  Web: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg>',
+  PIN: '<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="6" cy="6" r="1.8"/><circle cx="12" cy="6" r="1.8"/><circle cx="18" cy="6" r="1.8"/><circle cx="6" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="18" cy="12" r="1.8"/><circle cx="6" cy="18" r="1.8"/><circle cx="12" cy="18" r="1.8"/><circle cx="18" cy="18" r="1.8"/></svg>',
+  Lavoro: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="8" width="18" height="12" rx="2"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/></svg>',
+  Altro: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m10 9 5 3-5 3z" fill="currentColor"/></svg>',
+};
+const tileHtml = (category, big = false) => {
+  const cat = CATEGORIES.includes(category) ? category : "Altro";
+  return `<div class="tile t-${cat.toLowerCase()}${big ? " big-tile" : ""}">` +
+    `${CATEGORY_ICONS[cat]}</div>`;
+};
+const logoSvg = (id) =>
+  `<svg viewBox="0 0 100 100" aria-hidden="true"><defs>` +
+  `<linearGradient id="${id}" x1="0" y1="0" x2="1" y2="1">` +
+  `<stop offset="0" stop-color="#0091c9"/>` +
+  `<stop offset="1" stop-color="#673ab7"/></linearGradient></defs>` +
+  `<circle cx="36" cy="36" r="17" fill="none" stroke="url(#${id})" ` +
+  `stroke-width="9"/><path d="M48 48 L80 80" stroke="url(#${id})" ` +
+  `stroke-width="9" stroke-linecap="round"/>` +
+  `<path d="M66 66 L78 54 M76 76 L88 64" stroke="#f5b301" ` +
+  `stroke-width="8" stroke-linecap="round"/></svg>`;
+const avatarHtml = (name) => {
+  const text = String(name || "?").trim() || "?";
+  const cls = [...text].reduce((a, c) => a + c.charCodeAt(0), 0) % 2
+    ? "av-o" : "av-a";
+  return `<div class="avatar ${cls}">${esc(text[0].toUpperCase())}</div>`;
+};
 const esc = (v) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;")
   .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
@@ -112,7 +143,8 @@ class KeyVaultPanel extends HTMLElement {
     this._showSecretUntil = 0; this._lockTimer = null;
     this._setupDraft = null; this._pendingKey = null; this._adminUsers = null;
     this._recoveryWrapped = null; this._recoveryMode = "key";
-    this._settingsOpen = false;
+    this._settingsOpen = false; this._lockAt = 0; this._lockTick = null;
+    this._editCategory = "Casa";
     this._recoveryEscrowSecret = ""; this._recoveryToken =
       new URLSearchParams(location.search).get("recovery") || "";
   }
@@ -156,9 +188,25 @@ class KeyVaultPanel extends HTMLElement {
   }
   _armLock() {
     clearTimeout(this._lockTimer);
+    clearInterval(this._lockTick);
+    this._lockAt = Date.now() + 5 * 60 * 1000;
     this._lockTimer = setTimeout(() => this._lock(), 5 * 60 * 1000);
+    // Countdown reale nella striscia riepilogo: aggiorna solo il testo,
+    // senza ridisegnare (niente focus/campi disturbati).
+    this._lockTick = setInterval(() => {
+      const el = this.shadowRoot?.querySelector("#lock-countdown");
+      if (el) el.textContent = this._lockText();
+    }, 1000);
+  }
+  _lockText() {
+    if (!this._lockAt) return "5 minuti";
+    const sec = Math.max(0, Math.ceil((this._lockAt - Date.now()) / 1000));
+    const min = Math.floor(sec / 60);
+    return min ? `${min} min ${sec % 60} s` : `${sec} s`;
   }
   _lock() {
+    clearTimeout(this._lockTimer); clearInterval(this._lockTick);
+    this._lockAt = 0;
     this._privateKey = null; this._items = []; this._detail = null;
     this._view = "unlock"; this._settingsOpen = false; this._render();
   }
@@ -515,19 +563,22 @@ class KeyVaultPanel extends HTMLElement {
           "usa questa chiave scaricabile."
         : "Questa è la nuova chiave: la vecchia smetterà di valere.";
     return `
-      <div class="center"><div class="big">🗝️</div>
+      <div class="center"><div class="biglogo">${logoSvg("kv-grad-big")}</div>
       <h2>Chiave di recupero</h2>
       <p class="muted">${intro} Se dimentichi la password, per
       rientrare ti serviranno il link via email <b>e</b> questa chiave.
       Non viene salvata in Home Assistant. Se perdi anche la chiave,
       un amministratore può forzare l'invio dell'email di recupero:
       in ogni caso il vault resta lo stesso, non viene mai azzerato.</p>
-      <div class="warn"><b>${esc(pending.key)}</b></div>
-      <button class="btn" data-act="download-key">
-        ⬇️ Scarica la chiave</button>
+      <div class="keybox">${esc(pending.key)}</div>
+      <div class="row-btns center-btns">
+        <button class="btn small ghost" data-act="download-key">
+          Scarica la chiave</button>
+        <button class="btn small ghost" data-act="copy-key">Copia</button>
+      </div>
       <label class="check"><input type="checkbox" id="key-saved">
         Ho salvato la chiave in un posto sicuro</label>
-      <button class="btn" data-act="confirm-key">
+      <button class="btn grad" data-act="confirm-key">
         ${pending.action === "setup" ? "Crea vault cifrato"
           : pending.action === "forced" ? "Imposta nuovo codice"
           : "Attiva la nuova chiave"}</button></div>`;
@@ -542,45 +593,58 @@ class KeyVaultPanel extends HTMLElement {
       .forEach((field) => typed.set(field.id,
         { value: field.value, checked: field.checked }));
     let body = "";
-    if (this._view === "loading") body = `<p class="muted">Caricamento…</p>`;
+    if (this._view === "loading") body =
+      `<div class="center"><div class="biglogo">${logoSvg("kv-grad-big")}</div>
+      <p class="muted">Caricamento…</p></div>`;
     else if (this._view === "setup") body = `
-      <div class="center"><div class="big">🛡️</div>
-      <h2>Crea il tuo codice</h2>
-      <p class="muted">Al primo accesso scegli il codice che protegge le
-      tue credenziali e l'email per il recupero. Al passo dopo scarichi
-      la chiave di recupero.</p>
-      <label>Nuovo codice del vault (minimo 8 caratteri)
-        <input id="setup-password" type="password"></label>
-      <label>Conferma codice
-        <input id="setup-confirm" type="password"></label>
-      <label>Email per il link di recupero
-        <input id="setup-email" type="email"
+      <div class="center"><div class="biglogo">${logoSvg("kv-grad-big")}</div>
+      <h2>Primo accesso</h2>
+      <p class="muted">Scegli il codice personale e l'email di recupero.
+      Poi scarica la chiave di recupero e custodiscila: senza codice e
+      senza chiave, l'amministratore può forzare l'email per una nuova
+      password, sullo stesso vault.</p>
+      <div class="box form-card">
+      <label class="first">Codice personale (minimo 8 caratteri)
+        <input id="setup-password" type="password"
+          placeholder="••••••••" autocomplete="new-password"></label>
+      <label>Ripeti il codice
+        <input id="setup-confirm" type="password"
+          placeholder="••••••••" autocomplete="new-password"></label>
+      <label>Email di recupero
+        <input id="setup-email" type="email" placeholder="nome@esempio.it"
           value="${esc(this._setupDraft?.email || "")}"></label>
-      <button class="btn" data-act="setup">Continua</button></div>`;
+      <button class="btn grad" data-act="setup">Continua</button>
+      </div></div>`;
     else if (this._view === "recovery-key")
       body = this._recoveryKeyHtml();
     else if (this._view === "forced-change") body = `
-      <div class="center"><div class="big">🔑</div>
+      <div class="center"><div class="biglogo">${logoSvg("kv-grad-big")}</div>
       <h2>Imposta il nuovo codice</h2>
       <p class="muted">Hai sbloccato con la password temporanea inviata
       via email. Per continuare imposta il tuo nuovo codice: al passo
       dopo scarichi la nuova chiave di recupero.</p>
-      <label>Nuovo codice (minimo 8 caratteri)
-        <input id="forced-password" type="password"></label>
+      <div class="box form-card">
+      <label class="first">Nuovo codice (minimo 8 caratteri)
+        <input id="forced-password" type="password"
+          placeholder="••••••••" autocomplete="new-password"></label>
       <label>Conferma nuovo codice
-        <input id="forced-confirm" type="password"></label>
-      <button class="btn" data-act="forced-change">Continua</button>
-      </div>`;
+        <input id="forced-confirm" type="password"
+          placeholder="••••••••" autocomplete="new-password"></label>
+      <button class="btn grad" data-act="forced-change">Continua</button>
+      </div></div>`;
     else if (this._view === "unlock") body = `
-      <div class="center"><div class="big">🔒</div>
+      <div class="center"><div class="biglogo">${logoSvg("kv-grad-big")}</div>
       <h2>Vault bloccato</h2>
-      <p class="muted">Inserisci il tuo codice. Blocco automatico dopo
-      5 minuti di inattività.</p>
-      <label>Codice del vault
-        <input id="unlock-password" type="password"></label>
-      <button class="btn" data-act="unlock">Sblocca</button>
-      <button class="link" data-act="request-recovery">
-        Hai dimenticato il codice?</button>
+      <p class="muted">Inserisci il tuo codice personale.<br>
+      Blocco automatico dopo 5 minuti.</p>
+      <div class="box form-card">
+      <label class="first">Codice personale
+        <input id="unlock-password" type="password"
+          placeholder="••••••••" autocomplete="current-password"></label>
+      <button class="btn grad" data-act="unlock">Sblocca</button>
+      <p class="center-link"><button class="link"
+        data-act="request-recovery">Codice dimenticato? Recupero con
+        email + chiave</button></p>
       ${this._status?.recovery_email_configured ? `<p class="muted">Ti
       invieremo un link via email: poi ti servirà la chiave di recupero
       scaricata al primo accesso. Se hai perso anche la chiave, un
@@ -588,27 +652,33 @@ class KeyVaultPanel extends HTMLElement {
       lo stesso.</p>` : `<p class="muted">⚠ Recupero via
       email non attivo per te: un amministratore deve associare la tua
       entità email nelle opzioni di Key Vault.</p>`}
+      </div>
       ${this._settingsOpen ? this._adminHtml() : ""}</div>`;
     else if (this._view === "recover") body = `
-      <div class="center"><div class="big">✉️</div>
+      <div class="center"><div class="biglogo">${logoSvg("kv-grad-big")}</div>
       <h2>Recupera l'accesso</h2>
+      <div class="box form-card">
       ${this._recoveryMode === "admin" ? `<p class="muted">Un
       amministratore ha avviato il recupero: imposta una nuova
       password. Il vault e le credenziali restano gli stessi, non
       serve la chiave di recupero scaricabile.</p>` : `<p class="muted">
       Carica il file della chiave di recupero oppure incollala qui,
       poi imposta una nuova password. Il vault resta lo stesso.</p>
-      <label>File della chiave
+      <label class="first">File della chiave
         <input id="recover-file" type="file" accept=".txt,text/plain"></label>
       <label>Chiave di recupero
         <textarea id="recover-key" rows="3"
           placeholder="KV1-…"></textarea></label>`}
-      <label>Nuova password (minimo 8 caratteri)
-        <input id="recover-password" type="password"></label>
+      <label${this._recoveryMode === "admin" ? ' class="first"' : ""}>Nuova
+        password (minimo 8 caratteri)
+        <input id="recover-password" type="password"
+          placeholder="••••••••" autocomplete="new-password"></label>
       <label>Conferma nuova password
-        <input id="recover-confirm" type="password"></label>
-      <button class="btn" data-act="recover">Imposta nuova password</button>
-      </div>`;
+        <input id="recover-confirm" type="password"
+          placeholder="••••••••" autocomplete="new-password"></label>
+      <button class="btn grad" data-act="recover">
+        Imposta nuova password</button>
+      </div></div>`;
     else if (this._view === "list") body = this._listHtml();
     else if (this._view === "detail") body = this._detailHtml();
     else if (this._view === "edit") body = this._editHtml();
@@ -616,13 +686,13 @@ class KeyVaultPanel extends HTMLElement {
     root.innerHTML = `<style>${KeyVaultPanel._css()}</style>
       <div class="wrap">
         <header><ha-menu-button></ha-menu-button>
-          <div class="logo"><svg viewBox="0 0 100 100" aria-hidden="true"><defs><linearGradient id="kv-grad" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#0091c9"/><stop offset="1" stop-color="#673ab7"/></linearGradient></defs><path d="M34 16 a18 18 0 1 0 0.1 0" fill="none" stroke="url(#kv-grad)" stroke-width="9.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M47 47 L79 79" fill="none" stroke="url(#kv-grad)" stroke-width="9.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M62 62 V77" fill="none" stroke="#f5b301" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M74 74 V87" fill="none" stroke="#f5b301" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
-          <div><b>Key Vault</b><small>Solo le tue credenziali, cifrate</small></div>
+          <div class="logo">${logoSvg("kv-grad")}</div>
+          <div class="brand"><b>Key Vault</b><small>Credenziali cifrate</small></div>
           <div class="header-actions">
-          ${(this._privateKey || (this._view === "unlock" && this._hass?.user?.is_admin)) ? `<button class="btn small ghost gear ${this._settingsOpen ? "on" : ""}"
-            data-act="toggle-settings" aria-label="Impostazioni" title="Impostazioni">⚙️</button>` : ""}
+          ${(this._privateKey || (this._view === "unlock" && this._hass?.user?.is_admin)) ? `<button class="gear ${this._settingsOpen ? "on" : ""}"
+            data-act="toggle-settings" aria-label="Impostazioni" title="Impostazioni">⚙</button>` : ""}
           ${this._privateKey ? `<button class="btn small ghost"
-            data-act="lock">🔒 Blocca</button>` : ""}
+            data-act="lock">Blocca</button>` : ""}
           </div>
         </header>
         ${this._error ? `<div class="error">${esc(this._error)}</div>` : ""}
@@ -655,6 +725,7 @@ class KeyVaultPanel extends HTMLElement {
   }
 
   _listHtml() {
+    if (this._settingsOpen) return this._settingsHtml();
     const q = this._search.toLowerCase();
     const items = this._items.filter((item) => {
       const p = item.payload;
@@ -664,40 +735,77 @@ class KeyVaultPanel extends HTMLElement {
       return inCategory && (!q || `${p.title} ${p.username} ${p.category}`
         .toLowerCase().includes(q));
     });
-    const expiry = (p) => {
+    const expiryPill = (p) => {
       if (!p.expires) return "";
       const days = Math.ceil((new Date(p.expires) - Date.now()) / 86400000);
-      return days < 0 ? " · ⏳ scaduta" : ` · ⏳ scade tra ${days} giorni`;
+      const text = days < 0 ? "Scaduta" : days === 0 ? "Scade oggi"
+        : days === 1 ? "Scade domani" : `Scade tra ${days} giorni`;
+      return `<span class="pill p-due">${text}</span>`;
     };
+    const pills = (item) => {
+      const p = item.payload;
+      const sharedNames = (item.shared_with || [])
+        .map((uid) => this._user(uid)?.name).filter(Boolean);
+      const out = [];
+      if (!item.mine)
+        out.push(`<span class="pill p-from">Da ${esc(item.owner_name)}</span>`);
+      else if (sharedNames.length)
+        out.push(`<span class="pill p-shared">Condivisa con ` +
+          `${esc(sharedNames.join(", "))}</span>`);
+      else if (!(item.pending || []).length)
+        out.push(`<span class="pill p-priv">Privata</span>`);
+      if (item.mine && (item.pending || []).length)
+        out.push(`<span class="pill p-wait">Condivisione in attesa</span>`);
+      if (p.category)
+        out.push(`<span class="pill p-priv">${esc(p.category)}</span>`);
+      out.push(expiryPill(p));
+      return out.join("");
+    };
+    const total = this._items.length;
+    const shared = this._items.filter(
+      (i) => i.mine && (i.shared_with || []).length).length;
+    const received = this._items.filter((i) => !i.mine).length;
+    const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
     return `
-      <div class="toolbar">
-        <input id="search" placeholder="🔎 Cerca credenziale…"
+      <div class="summary">
+        <div class="shield"><svg viewBox="0 0 24 24" fill="none"
+          stroke="currentColor" stroke-width="2"><path
+          d="M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6z"/><path
+          d="m9 12 2 2 4-4"/></svg></div>
+        <div><b>Vault sbloccato</b>
+          <div class="muted">${plural(total, "credenziale", "credenziali")}
+            · ${plural(shared, "condivisa", "condivise")}
+            · ${plural(received, "ricevuta", "ricevute")}<br>
+            Blocco automatico tra <span class="amber"
+              id="lock-countdown">${this._lockText()}</span></div></div>
+      </div>
+      <div class="searchrow">
+        <input id="search" placeholder="Cerca credenziale…"
           value="${esc(this._search)}">
-        <button class="btn small" data-act="new">＋ Nuova</button>
+        <button class="btn small" data-act="new">+ Nuova</button>
       </div>
       <div class="chips">${["Tutte", ...CATEGORIES, "Condivise con me"]
         .map((c) => `<button class="chip ${c === this._category ? "on" : ""}"
           data-act="category" data-cat="${esc(c)}">${esc(c)}</button>`)
         .join("")}</div>
       <div class="grid">${items.map((item) => `
-        <article class="card" data-act="open" data-id="${item.id}">
-          <h3>${item.payload.kind === "pin" ? "🔢" : "🔑"}
-            ${esc(item.payload.title)}</h3>
-          <p>${esc(item.payload.username || item.payload.category || "")}</p>
-          <div class="meta">
-            <span class="pill">${item.mine ? "🔒 Privata" :
-              `👥 Da ${esc(item.owner_name)}`}</span>
-            ${item.mine && item.shared_with.length ?
-              `<span class="pill">👥 Condivisa</span>` : ""}
-            ${item.mine && (item.pending || []).length ?
-              `<span class="pill">⏳ Condivisione in attesa</span>` : ""}
-            <span class="pill">${esc(item.payload.category || "")}
-              ${expiry(item.payload)}</span>
-          </div></article>`).join("") ||
-        `<p class="muted">Nessuna credenziale qui.</p>`}</div>
-      ${this._settingsOpen ? `<div class="box"><h3>Sicurezza</h3>
+        <article class="cred" data-act="open" data-id="${item.id}">
+          ${tileHtml(item.payload.category)}
+          <div class="grow"><div class="name">${esc(item.payload.title)}</div>
+            <div class="sub">${esc(item.payload.username ||
+              item.payload.category || "")}</div>
+            <div class="pills">${pills(item)}</div></div>
+          <div class="chev">›</div>
+        </article>`).join("") ||
+        `<p class="muted">Nessuna credenziale qui.</p>`}</div>`;
+  }
+
+  // Sicurezza + Amministrazione dietro la rotellina: schermata a se'.
+  _settingsHtml() {
+    return `<div class="box"><h3>Sicurezza</h3>
         <label>Nuovo codice del vault
-          <input id="new-password" type="password"></label>
+          <input id="new-password" type="password"
+            placeholder="••••••••" autocomplete="new-password"></label>
         <div class="row-btns">
           <button class="btn small ghost" data-act="change-password">
             Cambia codice</button>
@@ -712,8 +820,8 @@ class KeyVaultPanel extends HTMLElement {
             Nuova chiave di recupero</button>
         </div>
         <p class="muted">Generando una nuova chiave, quella scaricata
-        prima smette di valere.</p></div>
-      ${this._adminHtml()}` : ""}`;
+        prima smette di valere. Il vault resta sempre lo stesso.</p></div>
+      ${this._adminHtml()}`;
   }
 
   _adminHtml() {
@@ -727,13 +835,14 @@ class KeyVaultPanel extends HTMLElement {
       è monouso e funziona solo accedendo a Home Assistant come
       quell'utente.</p>
       ${users.map((u) => `<div class="share-row">
-        <div><b>${esc(u.name)}${u.id === this._status?.me ? " (tu)" : ""}</b><br><small class="muted">
+        ${avatarHtml(u.name)}
+        <div class="grow"><b>${esc(u.name)}${u.id === this._status?.me ? " (tu)" : ""}</b><br><small class="muted">
           ${esc(u.email || "nessuna email")}
           ${u.has_escrow ? "" :
             " · ⚠ recupero admin da attivare: deve accedere una volta col codice"}
           ${u.recovery_email_configured ? "" :
             " · ⚠ entità email non associata"}</small></div>
-        <button class="btn small ghost" data-act="admin-force"
+        <button class="btn small" data-act="admin-force"
           data-user="${u.id}">Invia email di recupero</button>
       </div>`).join("") ||
         `<p class="muted">Nessun utente con vault attivo.</p>`}
@@ -746,27 +855,49 @@ class KeyVaultPanel extends HTMLElement {
     const p = item.payload;
     const show = Date.now() < this._showSecretUntil;
     const others = this._others();
+    const sharedNames = (item.shared_with || [])
+      .map((uid) => this._user(uid)?.name).filter(Boolean);
+    const pills = [];
+    if (!item.mine)
+      pills.push(`<span class="pill p-from">Da ${esc(item.owner_name)}</span>`);
+    else if (sharedNames.length)
+      pills.push(`<span class="pill p-shared">Condivisa con ` +
+        `${esc(sharedNames.join(", "))}</span>`);
+    else if (!(item.pending || []).length)
+      pills.push(`<span class="pill p-priv">Privata</span>`);
+    if (item.mine && (item.pending || []).length)
+      pills.push(`<span class="pill p-wait">Condivisione in attesa</span>`);
+    if (p.category)
+      pills.push(`<span class="pill p-priv">${esc(p.category)}</span>`);
+    if (p.expires) {
+      const days = Math.ceil((new Date(p.expires) - Date.now()) / 86400000);
+      const text = days < 0 ? "Scaduta" : days === 0 ? "Scade oggi"
+        : days === 1 ? "Scade domani" : `Scade tra ${days} giorni`;
+      pills.push(`<span class="pill p-due">${text}</span>`);
+    }
     return `
-      <button class="link" data-act="back-list">← Tutte le credenziali</button>
-      <h2>${p.kind === "pin" ? "🔢" : "🔑"} ${esc(p.title)}</h2>
-      <p class="muted">${item.mine ? "Proprietario: tu" :
-        `Condivisa con te da ${esc(item.owner_name)} · sola lettura`}
-        · ${esc(p.category || "")}</p>
+      <button class="link back" data-act="back-list">← Tutte le credenziali</button>
+      <div class="detail-head">${tileHtml(p.category, true)}
+        <div><h2>${esc(p.title)}</h2>
+        <div class="muted">${item.mine ? "Proprietario: tu" :
+          `Condivisa con te da ${esc(item.owner_name)} · sola lettura`}
+          ${p.category ? `· ${esc(p.category)}` : ""}
+          ${p.kind === "pin" ? "· PIN" : ""}</div>
+        <div class="pills">${pills.join("")}</div></div></div>
       <div class="detail">
         <div class="box">
-          <label>Nome utente <input readonly
+          <label class="first">Nome utente <input readonly
             value="${esc(p.username || "")}"></label>
           <label>${p.kind === "pin" ? "PIN" : "Password"}
             <input readonly type="${show ? "text" : "password"}"
               value="${esc(p.secret)}"></label>
           <div class="row-btns">
-            <button class="btn small ghost" data-act="show">Mostra 15s</button>
+            <button class="btn small ghost" data-act="show">Mostra 15 s</button>
             <button class="btn small ghost" data-act="copy">Copia</button>
             ${item.mine ? `<button class="btn small" data-act="edit">
               Modifica</button>` : ""}
           </div>
-          ${p.notes ? `<label>Note sicure<textarea readonly rows="3">
-            ${esc(p.notes)}</textarea></label>` : ""}
+          ${p.notes ? `<label>Note sicure<textarea readonly rows="3">${esc(p.notes)}</textarea></label>` : ""}
           ${p.expires ? `<p class="muted">Scadenza: ${esc(p.expires)}</p>` : ""}
         </div>
         ${item.mine ? `<div class="box"><h3>Condivisione</h3>
@@ -778,7 +909,8 @@ class KeyVaultPanel extends HTMLElement {
               (item.pending || []).includes(user.id);
             const pending = (item.pending || []).includes(user.id);
             return `<div class="share-row">
-              <div><b>${esc(user.name)}</b><br><small class="muted">
+              ${avatarHtml(user.name)}
+              <div class="grow"><b>${esc(user.name)}</b><br><small class="muted">
                 ${pending ? "In attesa: non ha ancora attivato il vault"
                   : on ? "Può vedere e copiare" : "Nessun accesso"}
               </small></div>
@@ -794,12 +926,20 @@ class KeyVaultPanel extends HTMLElement {
 
   _editHtml() {
     const p = this._detail?.payload || {};
+    const category = CATEGORIES.includes(this._editCategory)
+      ? this._editCategory : "Altro";
     return `
-      <button class="link" data-act="back-list">← Credenziali</button>
-      <h2>${this._detail?.id ? "Modifica" : "Nuova"} credenziale</h2>
-      <div class="box">
+      <button class="link back" data-act="back-list">← Credenziali</button>
+      <div class="box form-card">
+        <h3>${this._detail?.id ? "Modifica" : "Nuova"} credenziale</h3>
         <label>Nome <input id="item-title" value="${esc(p.title || "")}"
           placeholder="Es. Allarme casa"></label>
+        <label>Categoria</label>
+        <input type="hidden" id="item-category" value="${esc(category)}">
+        <div class="chips cat-chips">${CATEGORIES.map((c) =>
+          `<button class="chip ${c === category ? "on" : ""}"
+            data-act="pick-category" data-cat="${esc(c)}">${esc(c)}</button>`)
+          .join("")}</div>
         <label>Tipo <select id="item-kind">
           <option value="password" ${p.kind !== "pin" ? "selected" : ""}>
             Password</option>
@@ -807,19 +947,21 @@ class KeyVaultPanel extends HTMLElement {
             PIN</option></select></label>
         <label>Nome utente <input id="item-username"
           value="${esc(p.username || "")}"></label>
-        <label>Password / PIN <input id="item-secret"
-          value="${esc(p.secret || "")}" autocomplete="off"></label>
-        <button class="btn small ghost" data-act="generate">
-          🎲 Genera password</button>
-        <label>Categoria <select id="item-category">
-          ${CATEGORIES.map((c) => `<option ${p.category === c ?
-            "selected" : ""}>${c}</option>`).join("")}</select></label>
+        <label>Password / PIN</label>
+        <div class="secret-row"><input id="item-secret"
+          value="${esc(p.secret || "")}" autocomplete="off">
+          <button class="btn small ghost" data-act="generate">Genera</button>
+        </div>
+        <label>Note sicure <textarea id="item-notes" rows="3">${esc(p.notes || "")}</textarea></label>
         <label>Scadenza (facoltativa)
           <input id="item-expires" type="date"
             value="${esc(p.expires || "")}"></label>
-        <label>Note sicure <textarea id="item-notes" rows="3">
-          ${esc(p.notes || "")}</textarea></label>
-        <button class="btn" data-act="save">Salva cifrata</button>
+        <div class="row-btns save-row">
+          <button class="btn grad grow-btn" data-act="save">
+            Salva cifrata</button>
+          <button class="btn ghost grow-btn" data-act="back-list">
+            Annulla</button>
+        </div>
       </div>`;
   }
 
@@ -833,14 +975,25 @@ class KeyVaultPanel extends HTMLElement {
       else if (act === "recover") await this._recover();
       else if (act === "lock") { this._lock(); return; }
       else if (act === "toggle-settings") this._settingsOpen = !this._settingsOpen;
-      else if (act === "new") { this._detail = null; this._view = "edit"; }
+      else if (act === "new") {
+        this._detail = null; this._editCategory = "Casa";
+        this._view = "edit";
+      } else if (act === "pick-category") {
+        // Valore nel campo nascosto (snapshot lo conserva) e nello state.
+        this._editCategory = el.dataset.cat;
+        const field = this.shadowRoot.querySelector("#item-category");
+        if (field) field.value = el.dataset.cat;
+      }
       else if (act === "category") this._category = el.dataset.cat;
       else if (act === "open") {
         this._detail = this._items.find((i) => i.id === el.dataset.id);
         this._view = "detail";
       } else if (act === "back-list") {
         this._view = "list"; this._detail = null; this._setupDraft = null;
-      } else if (act === "edit") this._view = "edit";
+      } else if (act === "edit") {
+        this._editCategory = this._detail?.payload?.category || "Altro";
+        this._view = "edit";
+      }
       else if (act === "save") await this._saveItem();
       else if (act === "generate") { this._generatePassword(); return; }
       else if (act === "show") {
@@ -863,6 +1016,10 @@ class KeyVaultPanel extends HTMLElement {
       else if (act === "rotate-key") await this._newRecoveryKey("rotate");
       else if (act === "download-key") {
         this._downloadRecoveryKey(); return;
+      } else if (act === "copy-key") {
+        await navigator.clipboard.writeText(this._pendingKey?.key || "");
+        this._say("Chiave copiata. Incollala in un posto sicuro.");
+        return;
       } else if (act === "confirm-key") await this._confirmRecoveryKey();
       else if (act === "forced-change") await this._forcedChange();
       else if (act === "admin-force") {
@@ -880,67 +1037,166 @@ class KeyVaultPanel extends HTMLElement {
 
   static _css() {
     return `
-    *{box-sizing:border-box} :host{display:block;min-height:100%;
-      background:var(--primary-background-color);color:var(--primary-text-color);
-      font-family:var(--paper-font-body1_-_font-family,system-ui,sans-serif)}
-    .wrap{max-width:980px;margin:auto;padding:16px}
-    header{display:flex;align-items:center;gap:12px;margin-bottom:16px}
-    header small{display:block;color:var(--secondary-text-color)}
-    header .header-actions{margin-left:auto;display:flex;gap:8px;align-items:center}.logo{width:44px;height:44px;border-radius:13px;
-      background:#f4f6f8;display:grid;place-items:center;flex:none}.logo svg{width:34px;height:34px}.btn.gear{font-size:18px;line-height:1;padding:9px 11px}.btn.gear.on{border-color:#38bdf8;color:#38bdf8}
-    .center{max-width:520px;margin:24px auto}.big{font-size:52px;text-align:center}
-    .center h2{text-align:center} label{display:block;margin:14px 0;
-      font-size:14px;font-weight:600}
-    input,select,textarea{width:100%;margin-top:6px;padding:12px;
-      border-radius:12px;border:1px solid var(--divider-color);
-      background:var(--card-background-color);color:inherit;font-size:16px}
-    .btn{border:0;border-radius:12px;padding:13px 16px;font-weight:800;
-      cursor:pointer;background:linear-gradient(90deg,#0091c9,#673ab7);
-      color:#fff;width:100%;margin-top:10px}
-    .btn.small{width:auto;padding:9px 13px;margin-top:0}
-    .btn.ghost{background:var(--card-background-color);color:inherit;
-      border:1px solid var(--divider-color)}
-    .btn.danger{background:#ef444422;color:#ef4444;
-      border:1px solid #ef444466}
-    .link{background:none;border:0;color:#38bdf8;cursor:pointer;
-      font-weight:700;padding:10px 0}
-    .muted{color:var(--secondary-text-color);line-height:1.5}
-    .warn{background:#f5b30122;border:1px solid #f5b301;border-radius:14px;
-      padding:12px 16px;margin:14px 0}.warn ul{margin:8px 0;padding-left:18px}
-    .check{display:flex;gap:8px;align-items:center}.check input{width:auto}
-    .error{background:#ef444422;border:1px solid #ef4444;border-radius:12px;
-      padding:12px;margin-bottom:14px}
-    .toolbar{display:grid;grid-template-columns:1fr auto;gap:10px;align-items:center}
-    .chips{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0}
-    .chip{border:1px solid var(--divider-color);border-radius:999px;
-      padding:8px 12px;background:var(--card-background-color);color:inherit;
-      cursor:pointer;font-weight:650}
-    .chip.on{background:#1d4ed8;color:#fff}
-    .grid,.detail{display:grid;grid-template-columns:1fr 1fr;gap:12px}
-    .card,.box{background:var(--card-background-color);
-      border:1px solid var(--divider-color);border-radius:18px;padding:16px}
-    .card{cursor:pointer}.card h3{margin:4px 0}.card p{margin:4px 0;
-      color:var(--secondary-text-color)}
-    .meta{display:flex;gap:7px;flex-wrap:wrap;margin-top:10px}
-    .pill{font-size:12px;padding:5px 8px;border-radius:999px;
-      background:var(--primary-background-color)}
-    .box{margin-top:16px}.row-btns{display:flex;gap:8px;flex-wrap:wrap;
-      margin:10px 0}
-    .share-row{display:flex;align-items:center;gap:10px;padding:11px 0;
-      border-bottom:1px solid var(--divider-color)}
-    .switch{margin-left:auto;width:48px;height:27px;border-radius:99px;
-      border:0;background:#64748b;position:relative;cursor:pointer;flex:none}
-    .switch:after{content:"";position:absolute;width:21px;height:21px;
-      border-radius:50%;background:#fff;top:3px;left:3px;transition:.2s}
-    .switch.on{background:#22c55e}.switch.on:after{left:24px}
+    *{box-sizing:border-box}
+    :host{display:block;min-height:100%;color-scheme:dark;
+      background:#0b0f14;color:#f4f7fa;
+      font-family:Inter,system-ui,-apple-system,"Segoe UI",Roboto,
+        var(--paper-font-body1_-_font-family,sans-serif)}
+    .wrap{max-width:980px;margin:auto;padding:16px 16px 44px;
+      position:relative}
+    .wrap::before{content:"";position:absolute;inset:0 0 auto 0;
+      height:220px;pointer-events:none;
+      background:radial-gradient(520px 220px at 16% -50px,
+        rgba(0,145,201,.34),transparent 65%),
+        radial-gradient(520px 220px at 88% -50px,
+        rgba(103,58,183,.34),transparent 65%)}
+    .wrap>*{position:relative}
+    header{display:flex;align-items:center;gap:10px;margin-bottom:6px}
+    ha-menu-button{color:#fff;flex:none}
+    .logo{width:44px;height:44px;flex:none;border-radius:13px;
+      background:#f4f6f8;display:grid;place-items:center;
+      box-shadow:0 6px 18px rgba(0,0,0,.35)}
+    .logo svg{width:34px;height:34px;display:block}
+    .brand{min-width:0;flex:1}
+    .brand b{font-size:21px;white-space:nowrap;overflow:hidden;
+      text-overflow:ellipsis;display:block}
+    .brand small{color:#9fb0c0;font-size:12.5px;display:block}
+    .header-actions{display:flex;gap:8px;align-items:center;flex:none}
+    .gear{width:42px;height:42px;flex:none;border-radius:50%;
+      border:1px solid #2b3a4a;background:#1b2633;color:#cbd8e5;
+      font-size:19px;cursor:pointer;padding:0;line-height:1}
+    .gear.on{border-color:#ffb020;color:#ffb020}
+    .btn{border:0;border-radius:999px;padding:11px 16px;background:#ffb020;
+      color:#201400;font:inherit;font-weight:850;cursor:pointer;
+      box-shadow:0 6px 20px rgba(255,176,32,.22);width:100%;margin-top:14px}
+    .btn.grad{background:linear-gradient(90deg,#0091c9,#673ab7);color:#fff;
+      box-shadow:0 6px 20px rgba(0,145,201,.28)}
+    .btn.ghost{background:#1b2633;color:#fff;border:1px solid #2b3a4a;
+      box-shadow:none}
+    .btn.small{width:auto;padding:9px 14px;margin-top:0;font-size:14px}
+    .btn.danger{width:100%;margin-top:14px;background:transparent;
+      color:#ff8a8a;border:1px solid #5a2b2b;box-shadow:none}
+    .link{background:none;border:0;color:#4cc3e8;cursor:pointer;
+      font:inherit;font-size:14px;font-weight:750;padding:8px 0}
+    .link.back{margin-top:8px}
+    .center-link{text-align:center;margin:8px 0 0}
+    .muted{color:#9fb0c0;font-size:13.5px;line-height:1.5}
+    .amber{color:#ffb86b;font-weight:850}
+    .center{max-width:520px;margin:10px auto}
+    .center h2{text-align:center;margin:0 0 8px;font-size:22px}
+    .center>.muted{text-align:center}
+    .biglogo{width:84px;height:84px;margin:26px auto 14px;
+      border-radius:24px;background:#f4f6f8;display:grid;place-items:center;
+      box-shadow:0 0 0 10px rgba(0,145,201,.10),0 18px 40px rgba(0,0,0,.45)}
+    .biglogo svg{width:64px;height:64px;display:block}
+    .keybox{background:#171208;border:1px solid #4a3a16;border-radius:15px;
+      padding:13px;margin-top:14px;font-family:ui-monospace,Menlo,monospace;
+      font-size:13.5px;color:#ffd166;word-break:break-all;line-height:1.6;
+      text-align:left}
+    .check{display:flex;gap:10px;align-items:flex-start;margin-top:16px;
+      font-size:14px;line-height:1.45;text-transform:none;
+      letter-spacing:0;color:#f4f7fa;font-weight:600;cursor:pointer}
+    .check input{width:20px;height:20px;flex:none;margin:1px 0 0;
+      accent-color:#ffb020}
+    .center-btns{justify-content:center}
+    .box{background:#141d28;border:1px solid #243243;border-radius:20px;
+      padding:16px;margin-top:14px;box-shadow:0 10px 28px rgba(0,0,0,.32)}
+    .box h3{margin:0 0 4px;font-size:17px}
+    .form-card{border-radius:22px;text-align:left}
+    label{display:block;font-size:11.5px;letter-spacing:.07em;
+      text-transform:uppercase;color:#91a5ba;font-weight:850;
+      margin:14px 0 6px}
+    label.first{margin-top:2px}
+    input,select,textarea{width:100%;background:#0e1621;
+      border:1px solid #2a3a4f;color:#fff;border-radius:13px;
+      padding:11px 12px;font:inherit;font-size:15px;margin-top:6px;
+      font-weight:400;text-transform:none;letter-spacing:normal;
+      text-align:left}
+    label input,label select,label textarea{margin-top:6px}
+    input:focus,select:focus,textarea:focus{outline:2px solid
+      rgba(0,145,201,.65);border-color:#0091c9}
+    input::placeholder,textarea::placeholder{color:#5f748c}
+    .secret-row{display:flex;gap:8px;align-items:center}
+    .secret-row input{flex:1;margin-top:0}
+    .summary{display:flex;gap:12px;align-items:center;
+      background:linear-gradient(120deg,#12283d,#1d1a3d);
+      border:1px solid #2a3a5f;border-radius:20px;padding:14px;
+      margin-top:14px;box-shadow:0 10px 28px rgba(0,0,0,.32)}
+    .summary .shield{width:46px;height:46px;flex:none;border-radius:14px;
+      background:linear-gradient(135deg,#0091c9,#673ab7);
+      display:grid;place-items:center;color:#fff}
+    .summary .shield svg{width:25px;height:25px}
+    .summary b{font-size:16px}
+    .summary .muted{margin-top:2px}
+    .searchrow{display:flex;gap:8px;margin-top:14px;align-items:center}
+    .searchrow input{flex:1;border-radius:999px;margin-top:0;min-width:0}
+    .chips{display:flex;gap:7px;flex-wrap:wrap;margin-top:12px}
+    .cat-chips{margin-top:0}
+    .chip{border:0;border-radius:999px;padding:7px 12px;background:#1e2a39;
+      color:#cbd8e5;font:inherit;font-size:13.5px;font-weight:750;
+      cursor:pointer}
+    .chip.on{background:#ffb020;color:#201400}
+    .grid,.detail{display:grid;grid-template-columns:1fr 1fr;gap:12px;
+      margin-top:4px}
+    .cred{display:flex;gap:12px;align-items:center;background:#141d28;
+      border:1px solid #243243;border-radius:18px;padding:13px 14px;
+      margin-top:10px;box-shadow:0 8px 22px rgba(0,0,0,.28);cursor:pointer}
+    .grid .cred{margin-top:0}
+    .tile{width:44px;height:44px;flex:none;border-radius:13px;
+      display:grid;place-items:center}
+    .tile svg{width:23px;height:23px}
+    .tile.big-tile{width:50px;height:50px;border-radius:15px}
+    .tile.big-tile svg{width:26px;height:26px}
+    .t-casa{background:#0d2f42;color:#4cc3e8}
+    .t-banca{background:#0f3325;color:#4ade80}
+    .t-web{background:#2a1e4d;color:#a78bfa}
+    .t-pin{background:#3d2c08;color:#ffb020}
+    .t-lavoro{background:#12314d;color:#7dd3fc}
+    .t-altro{background:#3d1a2e;color:#f9a8d4}
+    .cred .grow,.share-row .grow{flex:1;min-width:0}
+    .cred .name{font-weight:850}
+    .cred .sub{color:#9fb0c0;font-size:13px;margin-top:1px;
+      white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .pills{display:flex;gap:6px;flex-wrap:wrap;margin-top:7px}
+    .pill{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;
+      font-weight:850;padding:4px 9px;border-radius:999px;white-space:nowrap}
+    .p-priv{background:#26344a;color:#b9c9dc}
+    .p-shared{background:#34245c;color:#c4b5fd}
+    .p-from{background:#4a2b10;color:#ffb86b}
+    .p-wait{background:#4a3a10;color:#ffd166}
+    .p-due{background:#4a2b10;color:#ffb86b}
+    .cred .chev{color:#5f748c;font-size:18px;flex:none}
+    .detail-head{display:flex;gap:12px;align-items:center;margin-top:8px}
+    .detail-head h2{margin:0;font-size:21px}
+    .detail .box{margin-top:14px}
+    .row-btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+    .save-row .grow-btn{flex:1;width:auto;margin-top:0}
+    .share-row{display:flex;align-items:center;gap:11px;padding:11px 0;
+      border-top:1px solid #243243}
+    .share-row:first-of-type{border-top:0}
+    .avatar{width:38px;height:38px;flex:none;border-radius:50%;
+      display:grid;place-items:center;font-weight:900;color:#fff}
+    .av-a{background:linear-gradient(135deg,#0091c9,#673ab7)}
+    .av-o{background:linear-gradient(135deg,#f59e0b,#ea580c)}
+    .share-row small{color:#9fb0c0}
+    .switch{width:50px;height:29px;border-radius:99px;background:#2b3a4a;
+      position:relative;flex:none;cursor:pointer;border:0;padding:0}
+    .switch::after{content:"";position:absolute;top:3px;left:3px;
+      width:23px;height:23px;border-radius:50%;background:#cbd8e5;
+      transition:.15s}
+    .switch.on{background:#22c55e}
+    .switch.on::after{left:24px;background:#fff}
+    .error{background:rgba(239,68,68,.13);border:1px solid #ef4444;
+      color:#fecaca;border-radius:14px;padding:12px 14px;margin-top:14px}
     .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);
       background:#052e16;color:#dcfce7;border:1px solid #22c55e;
       padding:12px 16px;border-radius:999px;font-weight:700;max-width:92vw;
-      text-align:center;z-index:10}
+      text-align:center;z-index:10;box-shadow:0 12px 32px rgba(0,0,0,.45)}
     @media(max-width:700px){.grid,.detail{grid-template-columns:1fr}
-      .toolbar{grid-template-columns:1fr auto}}`;
+      .brand b{font-size:19px}.btn{padding:10px 14px}
+      .wrap{padding:12px 12px 40px}}`;
   }
 }
-const PANEL_TAG = "key-vault-panel-0-1-7";
+const PANEL_TAG = "key-vault-panel-0-1-8";
 if (!customElements.get(PANEL_TAG))
   customElements.define(PANEL_TAG, KeyVaultPanel);

@@ -5,7 +5,7 @@
 Password e PIN privati per utente dentro Home Assistant, cifrati nel
 browser. Parte della suite **Habix Home Suite**.
 
-![Pannello Key Vault — primo accesso](docs/pannello.png)
+![Pannello Key Vault — credenziali](docs/pannello.png)
 
 ## Cosa fa
 

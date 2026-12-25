@@ -1,4 +1,4 @@
-// Key Vault Panel v0.1.14
+// Key Vault Panel v0.1.15
 // Cifratura nel browser: codice utente -> PBKDF2 -> chiave privata RSA
 // cifrata; ogni credenziale ha una chiave AES propria, cifrata per il
 // proprietario e per chi riceve la condivisione. HA conserva solo cifrato.
@@ -37,6 +37,13 @@ const placeTileHtml = (place, big = false) => {
     `${known ? PLACE_ICONS[place] : PIN_ICON}</div>`;
 };
 const isObject = (item) => item?.payload?.type === "object";
+// Tipo credenziale: "code" e "pin" sono solo valore (niente nome
+// utente); "password" puo' avere nome utente facoltativo. I dati
+// esistenti senza kind restano password.
+const credKind = (p) =>
+  ["password", "pin", "code"].includes(p?.kind) ? p.kind : "password";
+const kindLabel = (kind) =>
+  kind === "code" ? "Codice" : kind === "pin" ? "PIN" : "Password";
 const qtyText = (p) => {
   const qty = Number(p.quantity) || 0;
   if (qty > 1) return `${qty} ${p.quantity_label || ""}`.trim();
@@ -608,21 +615,28 @@ class KeyVaultPanel extends HTMLElement {
   async _saveItem() {
     const root = this.shadowRoot;
     const get = (id) => root.querySelector(id).value.trim();
+    const kind = credKind({ kind: get("#item-kind") });
     const payload = {
       type: "credential",
-      title: get("#item-title"), username: get("#item-username"),
+      title: get("#item-title"),
+      // Codice/PIN: solo valore, nessun nome utente salvato.
+      username: kind === "password" ? get("#item-username") : "",
       secret: root.querySelector("#item-secret").value,
       category: get("#item-category") || "Altro",
       notes: get("#item-notes"), expires: get("#item-expires"),
-      kind: get("#item-kind") || "password",
+      kind,
     };
-    if (!payload.title || !payload.secret)
-      throw new Error("Nome e password/PIN sono obbligatori");
+    if (!payload.title)
+      throw new Error("Scrivi un nome per questa voce");
+    if (!payload.secret.trim())
+      throw new Error(kind === "code" ? "Scrivi il codice"
+        : kind === "pin" ? "Scrivi il PIN"
+        : "Scrivi la password");
     const existing = this._detail?.id
       ? this._items.find((i) => i.id === this._detail.id) : null;
     await this._persistPayload(existing, payload);
     this._view = "list"; this._detail = null; this._armLock();
-    this._say("Credenziale salvata");
+    this._say(kind === "code" ? "Codice salvato" : "Credenziale salvata");
   }
 
   async _saveObject() {
@@ -903,6 +917,11 @@ class KeyVaultPanel extends HTMLElement {
       const field = this.shadowRoot.querySelector("#recover-key");
       if (field) field.value = await file.text();
     });
+    const kindField = root.querySelector("#item-kind");
+    if (kindField) kindField.addEventListener("change", () => {
+      this._credKind = kindField.value;
+      this._render();
+    });
     const search = root.querySelector("#search");
     if (search) search.addEventListener("input", () => {
       if (this._section === "objects") this._objSearch = search.value;
@@ -1077,7 +1096,8 @@ class KeyVaultPanel extends HTMLElement {
       const inCategory = this._category === "Tutte" ||
         (this._category === "Condivise con me" ? !item.mine
           : p.category === this._category);
-      return inCategory && (!q || `${p.title} ${p.username} ${p.category}`
+      return inCategory && (!q || `${p.title} ${p.username || ""} ` +
+        `${p.category} ${kindLabel(credKind(p))}`
         .toLowerCase().includes(q));
     });
     const expiryPill = (p) => {
@@ -1120,8 +1140,9 @@ class KeyVaultPanel extends HTMLElement {
         <article class="cred" data-act="open" data-id="${item.id}">
           ${tileHtml(item.payload.category)}
           <div class="grow"><div class="name">${esc(item.payload.title)}</div>
-            <div class="sub">${esc(item.payload.username ||
-              item.payload.category || "")}</div>
+            <div class="sub">${esc(credKind(item.payload) === "password"
+              ? item.payload.username || item.payload.category || ""
+              : kindLabel(credKind(item.payload)))}</div>
             <div class="pills">${pills(item)}</div></div>
           <div class="chev">›</div>
         </article>`).join("") ||
@@ -1222,13 +1243,16 @@ class KeyVaultPanel extends HTMLElement {
         <div class="muted">${item.mine ? "Proprietario: tu" :
           `Condivisa con te da ${esc(item.owner_name)} · sola lettura`}
           ${p.category ? `· ${esc(p.category)}` : ""}
-          ${p.kind === "pin" ? "· PIN" : ""}</div>
+          ${credKind(p) !== "password"
+            ? `· ${kindLabel(credKind(p))}` : ""}</div>
         <div class="pills">${pills.join("")}</div></div></div>
       <div class="detail">
         <div class="box">
-          <label class="first">Nome utente <input readonly
-            value="${esc(p.username || "")}"></label>
-          <label>${p.kind === "pin" ? "PIN" : "Password"}
+          ${credKind(p) === "password" && p.username
+            ? `<label class="first">Nome utente <input readonly
+              value="${esc(p.username)}"></label>` : ""}
+          <label${credKind(p) === "password" && p.username
+            ? "" : ' class="first"'}>${kindLabel(credKind(p))}
             <input readonly type="${show ? "text" : "password"}"
               value="${esc(p.secret)}"></label>
           <div class="row-btns">
@@ -1366,6 +1390,8 @@ class KeyVaultPanel extends HTMLElement {
     const p = this._detail?.payload || {};
     const category = CATEGORIES.includes(this._editCategory)
       ? this._editCategory : "Altro";
+    const kind = credKind({ kind: this._credKind || p.kind });
+    const onlyValue = kind !== "password";
     return `
       <button class="link back" data-act="back-list">← Credenziali</button>
       <div class="box form-card">
@@ -1379,16 +1405,24 @@ class KeyVaultPanel extends HTMLElement {
             data-act="pick-category" data-cat="${esc(c)}">${esc(c)}</button>`)
           .join("")}</div>
         <label>Tipo <select id="item-kind">
-          <option value="password" ${p.kind !== "pin" ? "selected" : ""}>
+          <option value="password" ${kind === "password" ? "selected" : ""}>
             Password</option>
-          <option value="pin" ${p.kind === "pin" ? "selected" : ""}>
-            PIN</option></select></label>
-        <label>Nome utente <input id="item-username"
+          <option value="pin" ${kind === "pin" ? "selected" : ""}>
+            PIN</option>
+          <option value="code" ${kind === "code" ? "selected" : ""}>
+            Codice (solo valore)</option></select></label>
+        ${onlyValue ? `<p class="hint">Solo il ${kind === "code"
+          ? "codice" : "PIN"}: nessun nome utente da inserire.</p>` : ""}
+        <label${onlyValue ? ' hidden' : ""}>Nome utente (facoltativo)
+          <input id="item-username"
           value="${esc(p.username || "")}"></label>
-        <label>Password / PIN</label>
+        <label>${kindLabel(kind)}</label>
         <div class="secret-row"><input id="item-secret"
-          value="${esc(p.secret || "")}" autocomplete="off">
-          <button class="btn small ghost" data-act="generate">Genera</button>
+          value="${esc(p.secret || "")}" autocomplete="off"
+          placeholder="${kind === "code" ? "Es. codice utente SmartLife"
+            : kind === "pin" ? "Es. 1234" : ""}">
+          ${kind === "password" ? `<button class="btn small ghost"
+            data-act="generate">Genera</button>` : ""}
         </div>
         <label>Note sicure <textarea id="item-notes" rows="3">${esc(p.notes || "")}</textarea></label>
         <label>Scadenza (facoltativa)
@@ -1426,6 +1460,7 @@ class KeyVaultPanel extends HTMLElement {
         this._section = "objects"; this._view = "list";
       } else if (act === "new") {
         this._detail = null; this._editCategory = "Casa";
+        this._credKind = "password";
         this._editKind = "credential"; this._view = "edit";
       } else if (act === "new-object") {
         this._detail = null; this._editKind = "object";
@@ -1463,6 +1498,7 @@ class KeyVaultPanel extends HTMLElement {
           this._editQty = Number(this._detail.payload.quantity) || 1;
         } else {
           this._editKind = "credential";
+          this._credKind = credKind(this._detail?.payload);
           this._editCategory = this._detail?.payload?.category || "Altro";
         }
         this._view = "edit";
@@ -1515,6 +1551,7 @@ class KeyVaultPanel extends HTMLElement {
   static _css() {
     return `
     *{box-sizing:border-box}
+    [hidden]{display:none!important}
     :host{display:block;min-height:100%;color-scheme:dark;
       background:#101112;color:#F5F5F5;
       font-family:Inter,system-ui,-apple-system,"Segoe UI",Roboto,
@@ -1709,6 +1746,9 @@ class KeyVaultPanel extends HTMLElement {
       .wrap{padding:12px 12px 40px}}`;
   }
 }
-const PANEL_TAG = "key-vault-panel-0-1-14";
+const PANEL_TAG = "key-vault-panel-0-1-15";
 if (!customElements.get(PANEL_TAG))
   customElements.define(PANEL_TAG, KeyVaultPanel);
+// Sessioni app vecchie possono chiedere il tag precedente.
+if (!customElements.get("key-vault-panel-0-1-14"))
+  customElements.define("key-vault-panel-0-1-14", KeyVaultPanel);

@@ -2,7 +2,7 @@
 
 ![Key Vault](custom_components/key_vault/brand/logo.png)
 
-Password, PIN e oggetti privati per utente dentro Home Assistant,
+Password, PIN, codici e oggetti privati per utente dentro Home Assistant,
 cifrati nel browser. Parte della suite **Habix Home Suite**.
 
 ![Pannello Key Vault — credenziali](docs/pannello.png)
@@ -20,7 +20,9 @@ cifrati nel browser. Parte della suite **Habix Home Suite**.
   può vedere quella voce e può **revocare** in qualsiasi momento. Se il
   destinatario non ha ancora attivato il vault, la condivisione resta
   «in attesa» e si completa da sola al suo primo accesso.
-- Categorie, ricerca, PIN/password, note sicure, scadenza, generatore
+- Categorie, ricerca, password (nome utente facoltativo), PIN e
+  codici solo valore (nessun nome utente), note sicure, scadenza,
+  generatore
   password, mostra per 15 secondi, copia, blocco automatico dopo
   5 minuti.
 - **Oggetti** (selettore in alto nel pannello): ricordo
